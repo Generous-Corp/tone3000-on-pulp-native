@@ -339,6 +339,10 @@ public:
     std::unique_ptr<a2::CallbackWindow::Window> timing;
   };
   bool armA2Capture(std::uint64_t earliestNs);
+  // Audio-thread safe. A host driving several processors from one callback
+  // stores that callback's entry time here before it calls process(), and 0 when
+  // no shared capture is running. It only decides where a capture window starts.
+  void setCaptureEntryStamp(std::uint64_t ns) noexcept { captureEntryNs_.store(ns, std::memory_order_relaxed); }
   std::unique_ptr<A2Capture> takeA2Capture(bool includePartial = false);
 
   void setGpuRequested(bool requested);
@@ -478,7 +482,14 @@ public:
       return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
           std::chrono::steady_clock::now().time_since_epoch()).count());
     };
-    auto capture = callbackWindow_.begin(captureNow);
+    // A host that drives several processors from one callback (the four-lane
+    // Standalone) gives them one shared entry stamp, so every window starts at
+    // the same callback. Zero, the default, reads this processor's own clock.
+    const auto beginNow = [this, &captureNow]() noexcept {
+      const auto shared = captureEntryNs_.load(std::memory_order_relaxed);
+      return shared ? shared : captureNow();
+    };
+    auto capture = callbackWindow_.begin(beginNow);
     // Require four stable callbacks before admission. Once confirmed, keep
     // processing the incoming samples across seeks and resets just as the CPU
     // does. A changed size, invalid frame report or offline mode still stops it.
@@ -1161,6 +1172,7 @@ private:
   std::atomic<int> latency_{0};
   GpuRigProtection gpuProtection_;
   a2::CallbackWindow callbackWindow_;
+  std::atomic<std::uint64_t> captureEntryNs_{0};
   std::unique_ptr<A2Capture> activeCapture_; // Control only, guarded by rigMutex_.
   std::uint64_t captureGeneration_ = 0;
   double rigRate_ = 48000.0;

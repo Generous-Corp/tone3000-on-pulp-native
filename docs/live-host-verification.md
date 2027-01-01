@@ -663,18 +663,47 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   heard lane, so its controls, model picker and Audio Stats describe that lane
   only. The other lanes are silent at the device and are configured from the
   command line.
-- `--a2-lane-fixture <48 kHz stereo WAV> --a2-lane-evidence <directory>
-  [--a2-lane-warmup <seconds>]` records one window of all four lanes, after a
-  warmup, from the same callbacks. The fixture must already be at the device
-  rate, stereo and long enough for the whole window. The app writes
-  `lane-evidence.json` and, per lane, 32-bit float stereo WAVs of the input and
-  output (`lane-N-input.wav`, `lane-N-output.wav`) with their SHA-256. The JSON
-  carries the app `process_id` and each lane's `processor_id` (positive,
-  distinct, stable for the run), each lane's own callback window (start and end
-  clock readings, GPU and fallback block counters before and after) and
-  `complete`, `recorder_valid` and `windows_aligned` flags. A capture whose
-  lanes did not all cover the same callbacks, or any of whose callbacks was
-  invalid, is reported as `complete: false`. It is never patched up.
+- `--a2-lane-fixture <WAV at the device rate, stereo> --a2-lane-evidence <directory>
+  [--a2-lane-fixture-sha256 <hex>] [--a2-lane-warmup <seconds>]` starts a worker
+  that the lane processor owns. It starts after audio is prepared, waits for the
+  device's callbacks, loads the fixture, records one window of all four lanes
+  after the warmup, and writes the evidence. It is joined before audio is
+  released or the processor is destroyed. The capture is sized from the callback
+  size the device actually delivers, not from the prepare maximum (Pulp prepares
+  for at least 4096 frames). It is refused, with the reason printed, when that
+  size is not 32, 64 or 128 frames or varies, when the fixture's rate differs from
+  the device's, or when the four lanes are not all on the A2 GPU with one model
+  block each.
+- Four-lane mode never restores or saves the plug-in state that the ordinary
+  Standalone keeps, so a session starts from its launch options and cannot
+  overwrite the ordinary app's saved model, tier or GPU setting.
+- The evidence directory holds `lane-evidence.json`, per lane input and output
+  32-bit float stereo WAVs, and raw per-callback rows as JSONL with no filtering
+  or aggregation: `callback-entry.jsonl` (the app's own observation of every
+  callback) and `lane-N-callbacks.jsonl` (each lane's own window row: start and
+  end clock readings, host time, position, rig generation, frame count,
+  realtime and discontinuity flags, and before and after delivery counters for
+  GPU blocks, fallback blocks, dropouts, protected CPU blocks, live and
+  protected audio). `lane-evidence.json` carries the SHA-256 of each file, the
+  app `process_id`, each lane's `processor_id`, and `complete`,
+  `recorder_valid`, `windows_aligned` and `incomplete_reasons`.
+- Clock domain. `observed_entry_steady_ns` is `std::chrono::steady_clock` in
+  nanoseconds, read once at the start of the wrapper's `process()` (CLOCK_UPTIME_RAW
+  on macOS), and `observed_entry_mach_ticks` is `mach_absolute_time` read in the
+  same callback. The evidence records the `mach_timebase_info` numerator and
+  denominator, so nanoseconds = ticks * numer / denom. These are observed entry
+  times, never scheduled starts: the schedule and deadlines belong to the capture
+  producer. Every lane window starts from that same shared entry stamp, so all four
+  windows and the recorded audio begin at the same callback.
+- Host time. The Pulp 1.333.0 Standalone supplies no host time, so `host_time_ns`
+  and `host_time_valid` are recorded exactly as given (0 and false) and are never
+  used as evidence or to decide `complete`.
+- `complete` is true only when the recorder saw every callback valid, each lane's
+  window is exactly the recorded callbacks, observed entry time increases, and no
+  lane shows fallback blocks, protected CPU blocks, dropouts, a discontinuity or
+  protected audio, and every lane made GPU progress. A missing callback or any of
+  those flags makes it false, and `incomplete_reasons` names each cause. Nothing
+  is patched up or retried.
 - **Fixture chain for 44.1 and 96 kHz.** The preflight pins one 48 kHz stereo
   fixture, and the capture refuses a fixture at another rate than the device.
   `tools/release/derive_live_fixture.py derive --source <pinned.wav> --out-dir <dir>
@@ -692,7 +721,7 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   the app loaded), `fixture_frames`, and per lane `path_offset_frames`,
   `path_gain` and `input_sha256`, so a reviewer chains original, derived fixture
   and each lane's input. Lane input is `fixture[n + offset] * gain`.
-- This file is raw app-side evidence. It is not a `tone3000.live-a2-capture.v1`
+- This is raw app-side evidence. It is not a `tone3000.live-a2-capture.v1`
   record: the host schedule (`scheduled_start_ns`, deadlines) and the
   receipt's observations are still supplied independently, and the verifier's
   checks are unchanged.

@@ -25,6 +25,7 @@
 #include "Processor.hpp"
 #include "StandaloneLanes.hpp"
 
+#include <pulp/audio/audio_file.hpp>
 #include <pulp/format/runtime_context.hpp>
 #include <pulp/runtime/crypto.hpp>
 #include <pulp/state/store.hpp>
@@ -40,13 +41,19 @@
 #include <span>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
+#if defined(__APPLE__)
+#include <mach/mach_time.h>
+#endif
 #if defined(_WIN32)
 #include <process.h>
 #else
@@ -95,7 +102,11 @@ public:
     }
   }
 
-  ~QuadProcessor() override { stopCaptureServices(); }
+  // The qualification worker, if any, is joined before anything it touches goes away.
+  ~QuadProcessor() override {
+    stopWorker();
+    stopCaptureServices();
+  }
 
   // ---- identity ----------------------------------------------------------
   static std::uint32_t processId() noexcept { return currentProcessId(); }
@@ -149,6 +160,7 @@ public:
   }
 
   void prepare(const pulp::format::PrepareContext& context) override {
+    stopWorker();
     stopCaptureServices();
     lanesReady_.store(false, std::memory_order_release);
     for (auto& processor : lanes_) processor->prepare(context);
@@ -157,16 +169,23 @@ public:
     lanesReady_.store(lanes_host_.prepare({pointers[0], pointers[1], pointers[2], pointers[3]}, context),
                       std::memory_order_release);
     sampleRate_ = context.sample_rate;
-    maxFrames_ = context.max_buffer_size;
+    observedFrames_.store(0, std::memory_order_relaxed);
+    framesVaried_.store(false, std::memory_order_relaxed);
+    callbacksSeen_.store(0, std::memory_order_relaxed);
     captureMode_.store(CaptureMode::idle, std::memory_order_relaxed);
     recorder_.clear();
+    entries_.clear();
+    if (qualified_ && lanesReady_.load(std::memory_order_acquire)) startWorker();
   }
 
   void release() override {
+    // Join the worker while audio is stopped, then tear down what it used.
+    stopWorker();
     stopCaptureServices();
     lanesReady_.store(false, std::memory_order_release);
     lanes_host_.clear();
     recorder_.clear();
+    entries_.clear();
     captureMode_.store(CaptureMode::idle, std::memory_order_relaxed);
     for (auto& processor : lanes_) processor->release();
   }
@@ -184,24 +203,38 @@ public:
                pulp::midi::MidiBuffer&, pulp::midi::MidiBuffer&,
                const pulp::format::ProcessContext& context) override {
     output.clear();
+    observe(static_cast<std::uint32_t>(output.num_samples()));
     if (!lanesReady_.load(std::memory_order_acquire) || input.num_channels() != 2 || output.num_channels() != 2 ||
         input.num_samples() != output.num_samples() || !input.has_valid_channels())
       return;
 
     StandaloneLanes::Inputs inputs{input, input, input, input};
     auto mode = captureMode_.load(std::memory_order_acquire);
-    if (mode == CaptureMode::armed &&
-        nowNs() >= captureEarliestNs_.load(std::memory_order_relaxed)) {
-      // captureMode_ is only written by control while idle or finished and by this
-      // thread here, so a relaxed-free exchange is not needed.
-      captureCallback_ = 0;
-      captureMode_.store(CaptureMode::running, std::memory_order_release);
-      mode = CaptureMode::running;
+    std::uint64_t stamp = 0;
+    if (mode == CaptureMode::armed || mode == CaptureMode::running) {
+      // One clock reading per callback, shared by every lane's own window, so
+      // the windows and the recorder start at the same callback.
+      stamp = nowNs();
+      if (mode == CaptureMode::armed && stamp >= captureEarliestNs_.load(std::memory_order_relaxed)) {
+        captureCallback_ = 0;
+        captureMode_.store(CaptureMode::running, std::memory_order_release);
+        mode = CaptureMode::running;
+      }
+    }
+    if (stamp || stampSet_) {
+      for (auto& lane : lanes_) lane->setCaptureEntryStamp(stamp);
+      stampSet_ = stamp != 0;
     }
     const bool capturing = mode == CaptureMode::running;
-    if (capturing && !recorder_.inputViews(captureCallback_, inputs)) {
-      captureMode_.store(CaptureMode::finished, std::memory_order_release);
-      return;
+    if (capturing) {
+      if (captureCallback_ < entries_.size())
+        entries_[captureCallback_] = {stamp, machTicks(), context.host_time_ns,
+                                      static_cast<std::uint32_t>(output.num_samples()),
+                                      context.has_transport(pulp::format::TransportField::HostTime)};
+      if (!recorder_.inputViews(captureCallback_, inputs)) {
+        captureMode_.store(CaptureMode::finished, std::memory_order_release);
+        return;
+      }
     }
 
     if (!lanes_host_.process(inputs, context)) {
@@ -226,30 +259,53 @@ public:
   }
 
   // ---- qualification capture ----------------------------------------------
+  // The callback size the device actually delivers, seen since prepare(). Zero
+  // until a callback arrives. The prepare maximum is not it: Pulp sizes that for
+  // the largest block a device may ever pull (at least 4096).
+  std::uint32_t observedBlockFrames() const noexcept { return observedFrames_.load(std::memory_order_acquire); }
+  bool blockFramesVaried() const noexcept { return framesVaried_.load(std::memory_order_acquire); }
+  std::uint32_t callbacksSeen() const noexcept { return callbacksSeen_.load(std::memory_order_relaxed); }
+
   // Control thread only. The fixture is already decoded, at the host rate,
-  // and owned here. prepare() (audio stopped) makes it available.
-  // fileSha256 is the SHA-256 of the fixture file bytes as loaded. It is carried
-  // into the evidence so a reviewer can chain original, derived fixture and lanes.
+  // and owned here. fileSha256 is the SHA-256 of the fixture file bytes as
+  // loaded, carried into the evidence so a reviewer can chain original,
+  // derived fixture and lanes.
   bool setCaptureFixture(std::vector<float> left, std::vector<float> right, std::string fileSha256 = {}) {
-    if (captureMode_.load(std::memory_order_acquire) == CaptureMode::running ||
-        captureMode_.load(std::memory_order_acquire) == CaptureMode::armed)
-      return false;
+    if (captureActive()) return false;
     fixtureLeft_ = std::move(left);
     fixtureRight_ = std::move(right);
     fixtureSha256_ = std::move(fileSha256);
     return true;
   }
 
-  // Control thread, after prepare(). Allocates the recorder (audio stopped is not
-  // required: the recorder is not reachable from the callback until it is armed).
+  // Why the last prepareCapture() or armCapture() said no.
+  std::string lastRefusal() const {
+    std::lock_guard lock(statusMutex_);
+    return refusal_;
+  }
+
+  // Control thread, after prepare() and after callbacks have arrived. Sizes the
+  // recorder from the callback size the device delivers and refuses, with a
+  // reason, a size the recorder cannot hold (32, 64 or 128 frames only) or one
+  // that has varied.
   bool prepareCapture() {
-    const auto mode = captureMode_.load(std::memory_order_acquire);
-    if (!lanesReady_.load(std::memory_order_acquire) || mode == CaptureMode::armed || mode == CaptureMode::running) return false;
-    recorder_.clear();
+    if (captureActive()) return refuse("a capture is already armed or running");
+    if (!lanesReady_.load(std::memory_order_acquire)) return refuse("the lanes are not prepared");
+    const auto frames = observedFrames_.load(std::memory_order_acquire);
+    if (!frames) return refuse("no audio callback has arrived yet");
+    if (framesVaried_.load(std::memory_order_acquire))
+      return refuse("the device callback size varies, and a capture needs one fixed size");
+    if (frames != 32 && frames != 64 && frames != 128)
+      return refuse("the device callback size is " + std::to_string(frames) + " frames, not 32, 64 or 128");
     captureMode_.store(CaptureMode::idle, std::memory_order_release);
-    return recorder_.prepare({fixtureLeft_, fixtureRight_},
-                             {static_cast<std::uint32_t>(sampleRate_), static_cast<std::uint32_t>(maxFrames_),
-                              static_cast<std::uint32_t>(laneCount)});
+    recorder_.clear();
+    if (!recorder_.prepare({fixtureLeft_, fixtureRight_},
+                           {static_cast<std::uint32_t>(sampleRate_), frames, static_cast<std::uint32_t>(laneCount)})) {
+      entries_.clear();
+      return refuse("the fixture is missing, too short, silent, or the rate is not 44.1, 48 or 96 kHz");
+    }
+    entries_.assign(recorder_.status().capacityCallbacks, EntryRow{});
+    return true;
   }
 
   // Arm all four processors' own callback windows and the audio recorder for
@@ -274,6 +330,15 @@ public:
     return mode == CaptureMode::armed || mode == CaptureMode::running;
   }
 
+  // One callback as the app saw it on entry. steadyNs is the observed entry
+  // time, never a scheduled start. hostTimeNs is the host's own value as given
+  // and hostTimeValid its validity flag. The Standalone never sets either.
+  struct EntryRow {
+    std::uint64_t steadyNs = 0, machTicks = 0;
+    std::int64_t hostTimeNs = 0;
+    std::uint32_t frames = 0;
+    bool hostTimeValid = false;
+  };
   struct LaneResult {
     std::size_t index = 0;
     std::uint32_t processorId = 0;
@@ -288,9 +353,14 @@ public:
     std::string fixtureSha256;  // Empty when the caller did not supply it.
     std::size_t fixtureFrames = 0;
     std::size_t callbacks = 0;
-    // Recorder finished with every callback valid, and every lane's own window
-    // covered the same callbacks at the same time.
+    std::uint32_t machNumer = 0, machDenom = 0;  // mach_timebase_info, 0 when not on macOS.
+    bool framesVaried = false, recorderComplete = false;
+    // complete is evaluate()'s verdict: recorder valid, every callback present, every lane's own
+    // window exactly the recorded callbacks, and no fallback, protected CPU delivery, dropout or
+    // discontinuity, and GPU progress on every lane. reasons says why not.
     bool complete = false, recorderValid = false, windowsAligned = false;
+    std::vector<std::string> reasons;
+    std::vector<EntryRow> entries;
     std::vector<LaneResult> lanes;
   };
 
@@ -310,7 +380,16 @@ public:
     result.fixtureSha256 = fixtureSha256_;
     result.fixtureFrames = fixtureLeft_.size();
     result.recorderValid = status.valid;
-    result.complete = status.complete;
+    result.recorderComplete = status.complete;
+    result.framesVaried = framesVaried_.load(std::memory_order_acquire);
+    result.entries.assign(entries_.begin(),
+                          entries_.begin() + static_cast<std::ptrdiff_t>(std::min(entries_.size(), status.callbacks)));
+#if defined(__APPLE__)
+    mach_timebase_info_data_t timebase{};
+    mach_timebase_info(&timebase);
+    result.machNumer = timebase.numer;
+    result.machDenom = timebase.denom;
+#endif
     for (std::size_t i = 0; i < laneCount; ++i) {
       LaneResult row;
       row.index = i;
@@ -320,21 +399,117 @@ public:
       copyPlanar(recorder_.capturedOutput(i), row.output);
       result.lanes.push_back(std::move(row));
     }
-    result.windowsAligned = windowsAligned(result);
-    result.complete = result.complete && result.windowsAligned && result.recorderValid;
+    evaluate(result);
+    for (auto& lane : lanes_) lane->setCaptureEntryStamp(0);
     captureMode_.store(CaptureMode::idle, std::memory_order_release);
     return result;
   }
 
-  // Write per-lane input and output recordings (32-bit float stereo WAV) and
-  // one JSON evidence file. Returns the path of the JSON file, or nothing.
-  // The JSON is raw app-side evidence. It is not a live-a2-capture record and
-  // does not carry a host schedule: that is supplied independently.
+  // Decide completeness from the raw rows alone. Host time is recorded, never judged:
+  // the Standalone supplies none, and a capture must not depend on it. The schedule and
+  // deadlines belong to the capture producer.
+  static void evaluate(CaptureResult& result) {
+    result.reasons.clear();
+    const auto no = [&](std::string message) { result.reasons.push_back(std::move(message)); };
+    result.windowsAligned = true;
+    if (!result.recorderValid) no("the audio recorder saw an invalid, missing or misordered callback");
+    if (!result.recorderComplete || result.callbacks == 0) no("fewer callbacks were recorded than the window needs");
+    if (result.framesVaried) no("the device callback size varied");
+    if (result.lanes.size() != laneCount) no("the capture does not hold four lanes");
+    if (result.entries.size() != result.callbacks) no("observed entry times are missing");
+    for (std::size_t j = 0; j < result.entries.size(); ++j) {
+      const auto& row = result.entries[j];
+      if (row.frames != result.blockFrames) {
+        no("callback " + std::to_string(j) + " had " + std::to_string(row.frames) + " frames, not " +
+           std::to_string(result.blockFrames));
+        break;
+      }
+    }
+    for (std::size_t j = 1; j < result.entries.size(); ++j)
+      if (result.entries[j].steadyNs <= result.entries[j - 1].steadyNs ||
+          result.entries[j].machTicks < result.entries[j - 1].machTicks) {
+        no("observed entry time does not increase at callback " + std::to_string(j));
+        break;
+      }
+    for (const auto& lane : result.lanes) {
+      const auto name = "lane " + std::to_string(lane.index) + " ";
+      if (!lane.capture || !lane.capture->timing) {
+        no(name + "has no callback window");
+        result.windowsAligned = false;
+        continue;
+      }
+      const auto& window = *lane.capture->timing;
+      if (window.count != result.callbacks || window.count == 0) {
+        no(name + "window holds " + std::to_string(window.count) + " callbacks, not " +
+           std::to_string(result.callbacks));
+        result.windowsAligned = false;
+        continue;
+      }
+      if (!lane.capture->singleRig) no(name + "changed rig during the window");
+      bool aligned = window.count == result.entries.size();
+      for (std::size_t j = 0; aligned && j < window.count; ++j)
+        aligned = window.blocks[j].startNs == result.entries[j].steadyNs;
+      if (!aligned) {
+        no(name + "window is not the recorded callbacks");
+        result.windowsAligned = false;
+      }
+      const auto& first = window.blocks[0];
+      const auto& last = window.blocks[window.count - 1];
+      bool flagged = false, counters = false, shape = false, rig = false;
+      for (std::size_t j = 0; j < window.count; ++j) {
+        const auto& row = window.blocks[j];
+        flagged = flagged || row.discontinuity || row.before.protectedAudio || row.after.protectedAudio;
+        counters = counters || row.after.gpuBlocks < row.before.gpuBlocks ||
+                   row.after.fallbackBlocks < row.before.fallbackBlocks || row.after.dropouts < row.before.dropouts ||
+                   row.after.protectedCpuBlocks < row.before.protectedCpuBlocks;
+        shape = shape || row.frames != result.blockFrames;
+        rig = rig || row.rigGeneration != first.rigGeneration;
+      }
+      if (flagged) no(name + "reported a discontinuity or protected audio");
+      if (counters) no(name + "delivery counters went backwards");
+      if (shape) no(name + "window has a callback of another size");
+      if (rig) no(name + "window spans more than one rig");
+      // Counters are cumulative. Any rise in any row, before or after, is a rise in the window.
+      const auto rise = [&](auto member) {
+        std::uint64_t highest = first.before.*member;
+        for (std::size_t j = 0; j < window.count; ++j)
+          highest = std::max({highest, window.blocks[j].before.*member, window.blocks[j].after.*member});
+        return highest - first.before.*member;
+      };
+      if (const auto n = rise(&a2::CallbackWindow::Delivery::fallbackBlocks))
+        no(name + "delivered " + std::to_string(n) + " fallback blocks");
+      if (const auto n = rise(&a2::CallbackWindow::Delivery::protectedCpuBlocks))
+        no(name + "delivered " + std::to_string(n) + " protected CPU blocks");
+      if (const auto n = rise(&a2::CallbackWindow::Delivery::dropouts))
+        no(name + "had " + std::to_string(n) + " dropouts");
+      if (last.after.gpuBlocks <= first.before.gpuBlocks) no(name + "made no GPU progress");
+    }
+    result.complete = result.reasons.empty();
+  }
+
+  // Write per-lane input and output recordings (32-bit float stereo WAV), the raw
+  // per-callback rows (JSONL, one file for the app's own entry observations and one per
+  // lane for that lane's window, unfiltered and unaggregated) and one JSON evidence file.
+  // Returns the path of the JSON file, or nothing. The JSON is raw app-side evidence. It is
+  // not a live-a2-capture record and does not carry a host schedule: that is supplied
+  // independently.
   static std::optional<std::filesystem::path> writeEvidence(const CaptureResult& result,
                                                              const std::filesystem::path& directory) {
     std::error_code error;
     std::filesystem::create_directories(directory, error);
     if (error) return std::nullopt;
+    const auto flag = [](bool value) { return value ? "true" : "false"; };
+
+    std::ostringstream entry;
+    for (std::size_t j = 0; j < result.entries.size(); ++j) {
+      const auto& row = result.entries[j];
+      entry << "{\"index\":" << j << ",\"observed_entry_steady_ns\":" << row.steadyNs
+            << ",\"observed_entry_mach_ticks\":" << row.machTicks << ",\"frames\":" << row.frames
+            << ",\"host_time_ns\":" << row.hostTimeNs << ",\"host_time_valid\":" << flag(row.hostTimeValid) << "}\n";
+    }
+    const auto entryPath = directory / "callback-entry.jsonl";
+    if (!writeText(entryPath, entry.str())) return std::nullopt;
+
     std::ostringstream json;
     json << "{\n  \"schema\": \"tone3000.standalone-lane-evidence.v1\",\n"
          << "  \"marker\": \"" << quadLanesMarker << "\",\n"
@@ -345,17 +520,58 @@ public:
          << "  \"fixture_frames\": " << result.fixtureFrames << ",\n"
          << "  \"callback_count\": " << result.callbacks << ",\n"
          << "  \"frames\": " << result.callbacks * result.blockFrames << ",\n"
-         << "  \"complete\": " << (result.complete ? "true" : "false") << ",\n"
-         << "  \"recorder_valid\": " << (result.recorderValid ? "true" : "false") << ",\n"
-         << "  \"windows_aligned\": " << (result.windowsAligned ? "true" : "false") << ",\n"
+         << "  \"complete\": " << flag(result.complete) << ",\n"
+         << "  \"recorder_valid\": " << flag(result.recorderValid) << ",\n"
+         << "  \"windows_aligned\": " << flag(result.windowsAligned) << ",\n"
+         << "  \"incomplete_reasons\": [";
+    for (std::size_t i = 0; i < result.reasons.size(); ++i)
+      json << (i ? ", " : "") << '"' << escape(result.reasons[i]) << '"';
+    json << "],\n  \"clock\": {\n"
+         << "    \"observed_entry\": \"observed_entry_steady_ns is std::chrono::steady_clock in nanoseconds read once "
+            "at the start of the wrapper's process(); on macOS that is CLOCK_UPTIME_RAW. observed_entry_mach_ticks is "
+            "mach_absolute_time read in the same callback (ticks; nanoseconds = ticks * numer / denom). These are "
+            "observed entry times, not scheduled starts. The app has no schedule: the capture producer supplies "
+            "it.\",\n"
+         << "    \"mach_timebase_numer\": " << result.machNumer << ",\n"
+         << "    \"mach_timebase_denom\": " << result.machDenom << ",\n"
+         << "    \"lane_window_start_ns\": \"each lane's window start_ns is that same shared observed entry stamp; "
+            "end_ns is the lane's own steady_clock reading at the end of its process()\",\n"
+         << "    \"host_time\": \"host_time_ns and host_time_valid are ProcessContext values exactly as given. The "
+            "Pulp 1.333.0 Standalone supplies none, so 0 and false are expected. They are never used for "
+            "completeness.\"\n"
+         << "  },\n"
+         << "  \"callback_entry_file\": \"callback-entry.jsonl\",\n"
+         << "  \"callback_entry_sha256\": \"" << fileSha256(entryPath) << "\",\n"
          << "  \"lanes\": [\n";
     for (std::size_t i = 0; i < result.lanes.size(); ++i) {
       const auto& lane = result.lanes[i];
       const auto stem = "lane-" + std::to_string(lane.index);
       const auto input = directory / (stem + "-input.wav");
       const auto output = directory / (stem + "-output.wav");
+      const auto rows = directory / (stem + "-callbacks.jsonl");
       if (!writeWav(input, lane.input, result.sampleRate) || !writeWav(output, lane.output, result.sampleRate))
         return std::nullopt;
+      std::ostringstream lines;
+      if (lane.capture && lane.capture->timing) {
+        const auto& window = *lane.capture->timing;
+        const auto delivery = [&](const a2::CallbackWindow::Delivery& d) {
+          std::ostringstream text;
+          text << "{\"gpu_blocks\":" << d.gpuBlocks << ",\"fallback_blocks\":" << d.fallbackBlocks
+               << ",\"dropouts\":" << d.dropouts << ",\"protected_cpu_blocks\":" << d.protectedCpuBlocks
+               << ",\"live\":" << flag(d.live) << ",\"protected_audio\":" << flag(d.protectedAudio) << "}";
+          return text.str();
+        };
+        for (std::size_t j = 0; j < window.count; ++j) {
+          const auto& row = window.blocks[j];
+          lines << "{\"index\":" << j << ",\"start_ns\":" << row.startNs << ",\"end_ns\":" << row.endNs
+                << ",\"host_time_ns\":" << row.hostTimeNs << ",\"position\":" << row.position
+                << ",\"rig_generation\":" << row.rigGeneration << ",\"sample_rate\":" << row.sampleRate
+                << ",\"frames\":" << row.frames << ",\"realtime\":" << flag(row.realtime)
+                << ",\"discontinuity\":" << flag(row.discontinuity) << ",\"before\":" << delivery(row.before)
+                << ",\"after\":" << delivery(row.after) << "}\n";
+        }
+      }
+      if (!writeText(rows, lines.str())) return std::nullopt;
       json << "    {\"index\": " << lane.index << ", \"processor_id\": " << lane.processorId
            << ", \"process_id\": " << result.processId
            << ", \"path_offset_frames\": " << Recorder::pathOffset(lane.index)
@@ -363,68 +579,107 @@ public:
            << ", \"input_file\": \"" << input.filename().string() << "\""
            << ", \"input_sha256\": \"" << fileSha256(input) << "\""
            << ", \"output_file\": \"" << output.filename().string() << "\""
-           << ", \"output_sha256\": \"" << fileSha256(output) << "\"";
+           << ", \"output_sha256\": \"" << fileSha256(output) << "\""
+           << ", \"callbacks_file\": \"" << rows.filename().string() << "\""
+           << ", \"callbacks_sha256\": \"" << fileSha256(rows) << "\"";
       if (lane.capture) {
         const auto& capture = *lane.capture;
         json << ", \"model_id\": \"" << capture.modelId << "\", \"model_sha256\": \"" << capture.modelSha256
              << "\", \"selected_child_index\": " << capture.child
              << ", \"added_latency_samples\": " << capture.addedLatency
              << ", \"reported_latency_samples\": " << capture.reportedLatency
-             << ", \"single_rig\": " << (capture.singleRig ? "true" : "false");
+             << ", \"single_rig\": " << flag(capture.singleRig);
         if (capture.timing) {
           const auto& window = *capture.timing;
           json << ", \"window_callbacks\": " << window.count << ", \"window_target\": " << window.target;
-          if (window.count) {
-            const auto& first = window.blocks[0];
-            const auto& last = window.blocks[window.count - 1];
-            json << ", \"initial_gpu_blocks\": " << first.before.gpuBlocks
-                 << ", \"final_gpu_blocks\": " << last.after.gpuBlocks
-                 << ", \"fallback_blocks\": " << (last.after.fallbackBlocks - first.before.fallbackBlocks)
-                 << ", \"first_start_ns\": " << first.startNs
-                 << ", \"callback_start_ns\": [";
-            for (std::size_t k = 0; k < window.count; ++k)
-              json << (k ? "," : "") << window.blocks[k].startNs;
-            json << "], \"callback_end_ns\": [";
-            for (std::size_t k = 0; k < window.count; ++k)
-              json << (k ? "," : "") << window.blocks[k].endNs;
-            json << "]";
-          }
+          if (window.count)
+            json << ", \"initial_gpu_blocks\": " << window.blocks[0].before.gpuBlocks
+                 << ", \"final_gpu_blocks\": " << window.blocks[window.count - 1].after.gpuBlocks;
         }
       }
       json << "}" << (i + 1 < result.lanes.size() ? "," : "") << "\n";
     }
     json << "  ]\n}\n";
     const auto path = directory / "lane-evidence.json";
-    std::ofstream file(path, std::ios::binary | std::ios::trunc);
-    const auto text = json.str();
-    file.write(text.data(), static_cast<std::streamsize>(text.size()));
-    if (!file) return std::nullopt;
+    if (!writeText(path, json.str())) return std::nullopt;
     return path;
   }
 
+  // ---- unattended qualification ---------------------------------------------
+  // Explicit opt-in (--a2-lane-fixture). After prepare(), a worker owned by this object waits for
+  // the device's callbacks, loads the fixture, arms one capture after a warmup, and writes the
+  // evidence. It is joined by prepare(), release() and the destructor, so it cannot outlive the
+  // lanes or race a reconfiguration.
+  struct Qualification {
+    std::filesystem::path fixture, evidence;
+    std::string requiredSha256;  // Optional: refuse a fixture file whose bytes differ.
+    double warmupSeconds = 10.0;
+    bool audioOnly = false;  // Tests only: skip the lanes' GPU windows. Never complete.
+  };
+  void configureQualification(Qualification value) {
+    stopWorker();
+    qualification_ = std::move(value);
+    qualified_ = !qualification_.fixture.empty();
+  }
+  // The worker's last word, for the log and for tests. Read it after release().
+  std::string qualificationStatus() const {
+    std::lock_guard lock(statusMutex_);
+    return status_;
+  }
+
 private:
+  enum class CaptureMode : std::uint8_t { idle, armed, running, finished };
+
+  bool refuse(std::string reason) {
+    std::lock_guard lock(statusMutex_);
+    refusal_ = std::move(reason);
+    return false;
+  }
+  void say(std::string text) {
+    {
+      std::lock_guard lock(statusMutex_);
+      status_ = text;
+    }
+    std::cerr << "TONE3000 lane capture: " << text << '\n';
+  }
+
   bool arm(std::uint64_t earliestNs, bool windows) {
     if (!lanesReady_.load(std::memory_order_acquire) || !recorder_.prepared() || !earliestNs ||
         captureMode_.load(std::memory_order_acquire) != CaptureMode::idle)
-      return false;
+      return refuse("the capture is not prepared, or one is already armed");
     std::size_t armed = 0;
     for (; windows && armed < laneCount; ++armed)
       if (!lanes_[armed]->armA2Capture(earliestNs)) break;
     if ((windows && armed != laneCount) || !recorder_.startWriting()) {
       for (std::size_t i = 0; i < armed; ++i) (void)lanes_[i]->takeA2Capture(true);
-      return false;
+      return refuse("all four lanes must be on the A2 GPU, with one model block each, to arm a capture");
     }
+    std::fill(entries_.begin(), entries_.end(), EntryRow{});
     captureEarliestNs_.store(earliestNs, std::memory_order_relaxed);
     captureMode_.store(CaptureMode::armed, std::memory_order_release);
     return true;
   }
 
-  enum class CaptureMode : std::uint8_t { idle, armed, running, finished };
-
   static std::uint64_t nowNs() noexcept {
     return static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
             .count());
+  }
+  static std::uint64_t machTicks() noexcept {
+#if defined(__APPLE__)
+    return mach_absolute_time();
+#else
+    return 0;
+#endif
+  }
+
+  // Audio thread. Remember the callback size. A second, different size is recorded and never forgotten.
+  void observe(std::uint32_t frames) noexcept {
+    if (callbacksSeen_.load(std::memory_order_relaxed) < UINT32_MAX)
+      callbacksSeen_.fetch_add(1, std::memory_order_relaxed);
+    const auto seen = observedFrames_.load(std::memory_order_relaxed);
+    if (!seen) observedFrames_.store(frames, std::memory_order_release);
+    else if (seen != frames) framesVaried_.store(true, std::memory_order_release);
   }
 
   void advanceCapture() noexcept {
@@ -440,27 +695,19 @@ private:
       destination.insert(destination.end(), view.channel_ptr(channel), view.channel_ptr(channel) + view.num_samples());
   }
 
-  // Every lane's own processor window must hold the same callbacks: same count,
-  // and at each index the four start times lie within one callback period.
-  static bool windowsAligned(const CaptureResult& result) {
-    if (result.sampleRate == 0 || result.blockFrames == 0 || result.lanes.size() != laneCount) return false;
-    const auto period = static_cast<std::uint64_t>(result.blockFrames) * 1'000'000'000ull / result.sampleRate;
-    const a2::CallbackWindow::Window* first = nullptr;
-    for (const auto& lane : result.lanes) {
-      if (!lane.capture || !lane.capture->timing || lane.capture->timing->count != result.callbacks) return false;
-      if (!lane.capture->singleRig) return false;
-      if (!first) first = lane.capture->timing.get();
+  static std::string escape(const std::string& text) {
+    std::string result;
+    for (const char c : text) {
+      if (c == '"' || c == '\\') result += '\\';
+      result += static_cast<unsigned char>(c) < 0x20 ? ' ' : c;
     }
-    for (std::size_t k = 0; k < result.callbacks; ++k) {
-      std::uint64_t low = UINT64_MAX, high = 0;
-      for (const auto& lane : result.lanes) {
-        const auto start = lane.capture->timing->blocks[k].startNs;
-        low = std::min(low, start);
-        high = std::max(high, start);
-      }
-      if (high - low >= period) return false;
-    }
-    return true;
+    return result;
+  }
+
+  static bool writeText(const std::filesystem::path& path, const std::string& text) {
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    file.write(text.data(), static_cast<std::streamsize>(text.size()));
+    return static_cast<bool>(file);
   }
 
   static bool writeWav(const std::filesystem::path& path, const std::vector<float>& planar, std::uint32_t rate) {
@@ -505,12 +752,63 @@ private:
     return pulp::runtime::sha256_hex(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
   }
 
+  // Audio must be stopped (prepare, release, destruction).
   void stopCaptureServices() noexcept {
     const auto mode = captureMode_.load(std::memory_order_acquire);
-    if (mode == CaptureMode::armed || mode == CaptureMode::running) {
+    if (mode == CaptureMode::armed || mode == CaptureMode::running || mode == CaptureMode::finished) {
       captureMode_.store(CaptureMode::idle, std::memory_order_release);
       for (auto& processor : lanes_) (void)processor->takeA2Capture(true);
     }
+    for (auto& processor : lanes_) processor->setCaptureEntryStamp(0);
+    stampSet_ = false;
+  }
+
+  void startWorker() {
+    stopWorker_.store(false, std::memory_order_release);
+    worker_ = std::thread([this] { qualify(); });
+  }
+  void stopWorker() noexcept {
+    stopWorker_.store(true, std::memory_order_release);
+    if (worker_.joinable()) worker_.join();
+  }
+  // False when asked to stop.
+  bool pause(double seconds) const {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+    while (!stopWorker_.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < end)
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return !stopWorker_.load(std::memory_order_acquire);
+  }
+
+  void qualify() {
+    // A stable callback size must be seen before the recorder can be sized.
+    while (callbacksSeen() < 32)
+      if (!pause(0.05)) return;
+    std::string sha;
+    {
+      std::ifstream file(qualification_.fixture, std::ios::binary);
+      const std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+      if (bytes.empty()) return say("cannot read the fixture");
+      sha = pulp::runtime::sha256_hex(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
+    }
+    if (!qualification_.requiredSha256.empty() && qualification_.requiredSha256 != sha)
+      return say("the fixture SHA-256 is " + sha + ", not the one required");
+    const auto audio = pulp::audio::read_audio_file(qualification_.fixture.string());
+    if (!audio || audio->num_channels() != 2) return say("the fixture must be a readable stereo WAV");
+    if (audio->sample_rate != static_cast<std::uint32_t>(sampleRate_))
+      return say("the fixture is " + std::to_string(audio->sample_rate) + " Hz but the device runs at " +
+                 std::to_string(sampleRate_) + " Hz. Convert it first");
+    if (!setCaptureFixture(audio->channels[0], audio->channels[1], sha) || !prepareCapture())
+      return say("refused: " + lastRefusal());
+    if (!pause(qualification_.warmupSeconds)) return;
+    const auto earliest = nowNs() + 250'000'000ull;
+    if (!arm(earliest, !qualification_.audioOnly)) return say("refused: " + lastRefusal());
+    say("recording all four lanes");
+    while (!captureFinished())
+      if (!pause(0.02)) return;
+    const auto result = takeCapture();
+    const auto path = result ? writeEvidence(*result, qualification_.evidence) : std::nullopt;
+    if (!path) return say("could not write the evidence");
+    say(std::string(result->complete ? "complete" : "INCOMPLETE") + ", evidence at " + path->string());
   }
 
   std::size_t heardLane_ = 0;
@@ -520,14 +818,24 @@ private:
   StandaloneLanes lanes_host_;
   std::atomic<bool> lanesReady_{false};
   double sampleRate_ = 0;
-  int maxFrames_ = 0;
 
   Recorder recorder_;
   std::vector<float> fixtureLeft_, fixtureRight_;
   std::string fixtureSha256_;
+  std::vector<EntryRow> entries_;  // Sized by prepareCapture(); the audio thread writes it while running.
   std::atomic<CaptureMode> captureMode_{CaptureMode::idle};
   std::atomic<std::uint64_t> captureEarliestNs_{0};
   std::size_t captureCallback_ = 0;  // audio thread only while running
+  bool stampSet_ = false;            // audio thread only
+  std::atomic<std::uint32_t> observedFrames_{0}, callbacksSeen_{0};
+  std::atomic<bool> framesVaried_{false};
+
+  Qualification qualification_;
+  bool qualified_ = false;
+  std::thread worker_;
+  std::atomic<bool> stopWorker_{false};
+  mutable std::mutex statusMutex_;
+  std::string status_, refusal_;
 };
 
 }  // namespace t3k

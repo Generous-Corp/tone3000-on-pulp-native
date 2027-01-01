@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -13,6 +14,7 @@
 #include <iostream>
 #include <memory>
 #include <set>
+#include <thread>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -22,7 +24,7 @@ namespace {
 using Host = pulp::format::HeadlessHost;
 constexpr std::size_t lanes = 4;
 constexpr int rate = 48000;
-constexpr int block = 128;
+int block = 128;  // The callback size in use. The capture tests change it.
 
 int failures = 0;
 void check(bool condition, const std::string& message) {
@@ -258,58 +260,93 @@ std::string readAll(const std::filesystem::path& path) {
   return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
+bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+std::vector<float> toneFixture(std::size_t frames, float phase) {
+  std::vector<float> values(frames);
+  for (std::size_t n = 0; n < frames; ++n) values[n] = 0.2f * std::sin(static_cast<float>(n) * 0.013f + phase) + 0.01f;
+  return values;
+}
+
+// The callback size the device delivers is what sizes the capture, not the prepare maximum.
 void checkCapture() {
   using Recorder = t3k::A2LaneAudioRecorder;
+  block = 64;
   auto host = makeQuad();
   auto& quad = quadOf(*host);
-  // Capturing before a fixture exists, or arming without preparing, is refused.
-  check(!quad.prepareCapture() && !quad.armAudioCapture(1), "no capture without a fixture");
+  // The real Standalone prepares for at least 4096 frames and then delivers small callbacks.
+  host->release();
+  host->prepare(rate, 4096, 2, 2);
+  check(!quad.prepareCapture() && has(quad.lastRefusal(), "no audio callback"), "no capture before a callback arrives");
+  (void)run(*host, 40);
+  check(quad.observedBlockFrames() == 64 && !quad.blockFramesVaried() && quad.callbacksSeen() == 40,
+        "the observed callback size, not the prepare maximum, sizes the capture");
   const std::size_t frames = Recorder::maximumCallbacks * 128 + 3;
-  std::vector<float> left(frames), right(frames);
-  for (std::size_t n = 0; n < frames; ++n) {
-    left[n] = 0.2f * std::sin(static_cast<float>(n) * 0.013f) + 0.01f;
-    right[n] = 0.15f * std::cos(static_cast<float>(n) * 0.017f) - 0.01f;
-  }
-  check(quad.setCaptureFixture(left, right, std::string(64, 'a')) && quad.prepareCapture(), "capture fixture must prepare at 48 kHz, 128");
+  check(!quad.prepareCapture() && !quad.armAudioCapture(1), "no capture without a fixture");
+  check(quad.setCaptureFixture(toneFixture(frames, 0), toneFixture(frames, 1), std::string(64, 'a')) &&
+            quad.prepareCapture(),
+        "a 4096-frame prepare with 64-frame callbacks must capture");
   // On the CPU no lane has a GPU window, so the full capture cannot arm and leaves nothing armed.
-  check(!quad.armCapture(1) && !quad.captureActive(), "a full capture must refuse lanes that are not on the A2 GPU");
+  check(!quad.armCapture(1) && !quad.captureActive() && has(quad.lastRefusal(), "A2 GPU"),
+        "a full capture must refuse lanes that are not on the A2 GPU, saying why");
   check(quad.armAudioCapture(1) && quad.captureActive(), "an audio-only capture must arm");
   check(!quad.armAudioCapture(1), "a second arm while armed is refused");
-  (void)run(*host, 512);
+  (void)run(*host, 512, 40);
   check(quad.captureFinished(), "the capture must finish after 512 callbacks at 48 kHz");
   const auto result = quad.takeCapture();
-  check(result && result->recorderValid && result->callbacks == 512 && result->blockFrames == 128 &&
-            result->sampleRate == rate && !result->windowsAligned && !result->complete,
-        "audio-only capture is valid audio but never a complete capture");
+  check(result && result->recorderValid && result->callbacks == 512 && result->blockFrames == 64 &&
+            result->sampleRate == rate && !result->windowsAligned && !result->complete && !result->reasons.empty(),
+        "audio-only capture is valid audio but never a complete capture, and says why");
   if (!result) return;
-  check(result->processId == t3k::currentProcessId() && result->lanes.size() == lanes, "capture carries the process and four lanes");
+  check(result->processId == t3k::currentProcessId() && result->lanes.size() == lanes && result->entries.size() == 512,
+        "capture carries the process, four lanes and one entry row per callback");
+  bool rising = true, validity = true;
+  for (std::size_t j = 0; j < result->entries.size(); ++j) {
+    rising = rising && result->entries[j].steadyNs > 0 && (j == 0 || result->entries[j].steadyNs > result->entries[j - 1].steadyNs);
+    // The headless host, like the Standalone, never supplies host time: zero and not valid.
+    validity = validity && result->entries[j].hostTimeNs == 0 && !result->entries[j].hostTimeValid &&
+               result->entries[j].frames == 64;
+  }
+  check(rising, "observed entry time must increase from callback to callback");
+  check(validity, "host time is recorded as given: 0 and not valid");
   std::set<std::uint32_t> ids;
   std::set<std::vector<float>> inputs, outputs;
   for (const auto& lane : result->lanes) {
     ids.insert(lane.processorId);
     inputs.insert(lane.input);
     outputs.insert(lane.output);
-    check(lane.input.size() == 512u * 128u * 2u && lane.output.size() == lane.input.size(), "each lane keeps the full window");
+    check(lane.input.size() == 512u * 64u * 2u && lane.output.size() == lane.input.size(), "each lane keeps the full window");
   }
   check(ids.size() == lanes && inputs.size() == lanes && outputs.size() == lanes,
         "four distinct processor IDs, excitations and outputs");
   // Each lane's recorded output must be exactly what that processor, alone, renders from its recorded input.
   const auto models = laneModels();
-  constexpr std::size_t window = 512 * 128;
+  constexpr std::size_t window = 512 * 64;
   for (std::size_t i = 0; i < lanes; ++i) {
     Host alone(createSingle);
     seed(static_cast<t3k::Processor&>(*alone.processor()), models[i], i % 2 == 1);
-    alone.prepare(rate, block, 2, 2);
+    alone.prepare(rate, 4096, 2, 2);
+    // The quad ran 40 live callbacks before the capture. Replay them, then the recorded input.
+    for (std::size_t b = 0; b < 40; ++b) {
+      const auto in = stimulus(b);
+      pulp::audio::Buffer<float> source(2, block), destination(2, block);
+      for (int frame = 0; frame < block; ++frame) {
+        source.channel(0)[frame] = in[frame * 2];
+        source.channel(1)[frame] = in[frame * 2 + 1];
+      }
+      auto view = destination.view();
+      alone.process(view, std::as_const(source).view());
+    }
     std::vector<float> replay(window * 2);
     for (std::size_t b = 0; b < 512; ++b) {
       pulp::audio::Buffer<float> source(2, block), destination(2, block);
       for (std::size_t channel = 0; channel < 2; ++channel)
-        for (std::size_t frame = 0; frame < block; ++frame)
+        for (int frame = 0; frame < block; ++frame)
           source.channel(channel)[frame] = result->lanes[i].input[channel * window + b * block + frame];
       auto view = destination.view();
       alone.process(view, std::as_const(source).view());
       for (std::size_t channel = 0; channel < 2; ++channel)
-        for (std::size_t frame = 0; frame < block; ++frame)
+        for (int frame = 0; frame < block; ++frame)
           replay[channel * window + b * block + frame] = destination.channel(channel)[frame];
     }
     check(peak(replay, result->lanes[i].output) <= 1e-6f,
@@ -321,28 +358,323 @@ void checkCapture() {
   check(path.has_value(), "evidence must be written");
   if (!path) return;
   const auto json = readAll(*path);
-  check(json.find("\"fixture_sha256\": \"" + std::string(64, 'a') + "\"") != std::string::npos &&
-            json.find("\"fixture_frames\": " + std::to_string(frames)) != std::string::npos &&
-            json.find("\"path_offset_frames\": 3") != std::string::npos &&
-            json.find("\"path_gain\": -0.25") != std::string::npos,
+  check(has(json, "\"fixture_sha256\": \"" + std::string(64, 'a') + "\"") &&
+            has(json, "\"fixture_frames\": " + std::to_string(frames)) && has(json, "\"path_offset_frames\": 3") &&
+            has(json, "\"path_gain\": -0.25"),
         "evidence must carry the loaded fixture SHA-256, its length and each lane's path");
-  check(json.find("\"process_id\": " + std::to_string(t3k::currentProcessId())) != std::string::npos &&
-            json.find("\"windows_aligned\": false") != std::string::npos &&
-            json.find("\"complete\": false") != std::string::npos,
-        "evidence must name the process and must not claim a complete window");
+  check(has(json, "\"process_id\": " + std::to_string(t3k::currentProcessId())) && has(json, "\"windows_aligned\": false") &&
+            has(json, "\"complete\": false") && has(json, "\"incomplete_reasons\": [\"") &&
+            has(json, "observed entry times, not scheduled starts") && has(json, "mach_timebase_numer"),
+        "evidence must name the process, state its clock domain, and not claim a complete window");
   std::set<std::string> digests;
   for (std::size_t i = 0; i < lanes; ++i) {
-    check(json.find("\"processor_id\": " + std::to_string(quad.processorId(i))) != std::string::npos, "evidence lists every processor ID");
-    check(std::filesystem::exists(directory / ("lane-" + std::to_string(i) + "-input.wav")) &&
-              std::filesystem::exists(directory / ("lane-" + std::to_string(i) + "-output.wav")),
-          "each lane has its own recordings");
-    digests.insert(readAll(directory / ("lane-" + std::to_string(i) + "-input.wav")));
-    digests.insert(readAll(directory / ("lane-" + std::to_string(i) + "-output.wav")));
+    check(has(json, "\"processor_id\": " + std::to_string(quad.processorId(i))), "evidence lists every processor ID");
+    const auto stem = directory / ("lane-" + std::to_string(i));
+    check(std::filesystem::exists(stem.string() + "-input.wav") && std::filesystem::exists(stem.string() + "-output.wav") &&
+              std::filesystem::exists(stem.string() + "-callbacks.jsonl"),
+          "each lane has its own recordings and rows file");
+    digests.insert(readAll(stem.string() + "-input.wav"));
+    digests.insert(readAll(stem.string() + "-output.wav"));
   }
   check(digests.size() == 2 * lanes, "eight distinct recordings");
+  const auto entries = readAll(directory / "callback-entry.jsonl");
+  check(has(entries, "\"host_time_ns\":0,\"host_time_valid\":false") &&
+            std::count(entries.begin(), entries.end(), '\n') == 512,
+        "one raw entry row per callback, host time as given");
   std::filesystem::remove_all(directory);
-  // The capture is over. The lanes keep running and a new one can be prepared.
   check(!quad.captureActive() && !quad.takeCapture(), "nothing left to take");
+  block = 128;
+}
+
+void checkRefusals() {
+  using Recorder = t3k::A2LaneAudioRecorder;
+  const std::size_t frames = Recorder::maximumCallbacks * 128 + 3;
+  // A callback over 128 frames cannot be captured, and the reason says so.
+  block = 256;
+  {
+    auto host = makeQuad(false);
+    host->release();
+    host->prepare(rate, 4096, 2, 2);
+    (void)run(*host, 8);
+    auto& quad = quadOf(*host);
+    quad.setCaptureFixture(toneFixture(frames, 0), toneFixture(frames, 1));
+    check(!quad.prepareCapture() && has(quad.lastRefusal(), "256 frames"), "a 256-frame callback must be refused with its size");
+  }
+  // A size that varies cannot be captured either.
+  {
+    auto host = makeQuad(false);
+    host->release();
+    host->prepare(rate, 4096, 2, 2);
+    block = 64;
+    (void)run(*host, 8);
+    block = 128;
+    (void)run(*host, 8);
+    auto& quad = quadOf(*host);
+    quad.setCaptureFixture(toneFixture(frames, 0), toneFixture(frames, 1));
+    check(quad.blockFramesVaried() && !quad.prepareCapture() && has(quad.lastRefusal(), "varies"),
+          "a varying callback size must be refused");
+  }
+  // A size that changes after arming makes the capture invalid, never complete.
+  {
+    block = 64;
+    auto host = makeQuad();
+    host->release();
+    host->prepare(rate, 4096, 2, 2);
+    (void)run(*host, 8);
+    auto& quad = quadOf(*host);
+    check(quad.setCaptureFixture(toneFixture(frames, 0), toneFixture(frames, 1)) && quad.prepareCapture() &&
+              quad.armAudioCapture(1),
+          "arm at 64 frames");
+    (void)run(*host, 100, 8);
+    block = 128;
+    (void)run(*host, 412, 108);
+    const auto result = quad.takeCapture();
+    check(quad.blockFramesVaried(), "the change of callback size is observed");
+    check(!result || (!result->recorderValid && !result->complete), "a capture whose callback size changed is invalid");
+  }
+  block = 128;
+}
+
+// A complete four-lane result, built from rows, to prove what evaluate() accepts and what it refuses.
+t3k::QuadProcessor::CaptureResult syntheticResult() {
+  using Q = t3k::QuadProcessor;
+  Q::CaptureResult result;
+  result.processId = t3k::currentProcessId();
+  result.sampleRate = rate;
+  result.blockFrames = 128;
+  result.callbacks = 512;
+  result.recorderValid = result.recorderComplete = true;
+  result.fixtureSha256 = std::string(64, 'b');
+  result.fixtureFrames = 70000;
+  for (std::size_t j = 0; j < 512; ++j)
+    result.entries.push_back({1'000'000'000ull + j * 2'666'667ull, 5'000'000ull + j * 64'000ull, 0, 128, false});
+  for (std::size_t i = 0; i < lanes; ++i) {
+    Q::LaneResult lane;
+    lane.index = i;
+    lane.processorId = static_cast<std::uint32_t>(i + 1);
+    lane.input.assign(512 * 128 * 2, 0.1f + static_cast<float>(i));
+    lane.output.assign(512 * 128 * 2, 0.2f + static_cast<float>(i));
+    lane.capture = std::make_unique<t3k::Processor::A2Capture>();
+    lane.capture->singleRig = true;
+    lane.capture->modelId = "synthetic";
+    lane.capture->timing = std::make_unique<t3k::a2::CallbackWindow::Window>();
+    auto& window = *lane.capture->timing;
+    window.count = window.target = 512;
+    window.rate = rate;
+    window.frames = 128;
+    for (std::size_t j = 0; j < 512; ++j) {
+      auto& row = window.blocks[j];
+      row.startNs = result.entries[j].steadyNs;
+      row.endNs = row.startNs + 100'000;
+      row.frames = 128;
+      row.rigGeneration = 7;
+      row.sampleRate = rate;
+      row.realtime = true;
+      row.before.gpuBlocks = 1000 + j;
+      row.after.gpuBlocks = 1001 + j;
+    }
+    result.lanes.push_back(std::move(lane));
+  }
+  t3k::QuadProcessor::evaluate(result);
+  return result;
+}
+
+void checkRawRowsAndCompleteness() {
+  using Q = t3k::QuadProcessor;
+  auto good = syntheticResult();
+  check(good.complete && good.reasons.empty() && good.windowsAligned, "a fully delivered, aligned window is complete");
+  const auto directory = std::filesystem::path("quad-rows-test");
+  const auto rowsOf = [&](Q::CaptureResult& result, std::size_t lane) {
+    std::filesystem::remove_all(directory);
+    check(Q::writeEvidence(result, directory).has_value(), "evidence must be written");
+    return readAll(directory / ("lane-" + std::to_string(lane) + "-callbacks.jsonl"));
+  };
+  {
+    const auto text = rowsOf(good, 2);
+    check(std::count(text.begin(), text.end(), '\n') == 512 && has(text, "\"host_time_ns\":0") &&
+              has(text, "\"before\":{\"gpu_blocks\":1000,"),
+          "one unfiltered row per callback per lane");
+    const auto json = readAll(directory / "lane-evidence.json");
+    check(has(json, "\"complete\": true") && has(json, "\"incomplete_reasons\": []") && has(json, "\"callbacks_sha256\""),
+          "a complete window says so and lists the rows' digests");
+  }
+  struct Plant {
+    const char* name;
+    void (*apply)(Q::CaptureResult&);
+    const char* row;     // A raw value that must appear in lane 1's rows.
+    const char* reason;  // A phrase the incomplete reasons must contain.
+  };
+  const Plant plants[] = {
+      {"protected CPU blocks", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[300].after.protectedCpuBlocks = 7; },
+       "\"protected_cpu_blocks\":7", "protected CPU blocks"},
+      {"dropouts", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[300].after.dropouts = 3; },
+       "\"dropouts\":3", "dropouts"},
+      {"fallback", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[5].after.fallbackBlocks = 2; },
+       "\"fallback_blocks\":2", "fallback blocks"},
+      {"discontinuity", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[9].discontinuity = true; },
+       "\"discontinuity\":true", "discontinuity"},
+      {"protected audio", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[9].after.protectedAudio = true; },
+       "\"protected_audio\":true", "protected audio"},
+      {"no GPU progress", [](Q::CaptureResult& r) {
+         for (auto& row : r.lanes[1].capture->timing->blocks) row.after.gpuBlocks = row.before.gpuBlocks = 1000;
+       }, "\"gpu_blocks\":1000", "no GPU progress"},
+      {"missing callback", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->count = 511; },
+       "\"index\":510", "window holds 511"},
+      {"window one callback late", [](Q::CaptureResult& r) {
+         for (std::size_t j = 0; j < 512; ++j)
+           r.lanes[1].capture->timing->blocks[j].startNs = j + 1 < 512 ? r.entries[j + 1].steadyNs : 1;
+       }, "\"index\":0", "not the recorded callbacks"},
+      {"non-monotonic observed entry time", [](Q::CaptureResult& r) { r.entries[200].steadyNs = r.entries[150].steadyNs; },
+       "\"index\":199", "observed entry time does not increase"},
+      {"rig change", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[40].rigGeneration = 8; },
+       "\"rig_generation\":8", "more than one rig"},
+      {"callback of another size", [](Q::CaptureResult& r) { r.entries[3].frames = 64; }, "\"index\":3", "callback 3 had 64 frames"},
+      {"recorder invalid", [](Q::CaptureResult& r) { r.recorderValid = false; }, "\"index\":0", "audio recorder"},
+      {"size varied", [](Q::CaptureResult& r) { r.framesVaried = true; }, "\"index\":0", "callback size varied"},
+  };
+  for (const auto& plant : plants) {
+    auto result = syntheticResult();
+    plant.apply(result);
+    Q::evaluate(result);
+    check(!result.complete && !result.reasons.empty(), std::string(plant.name) + " must force complete=false");
+    bool named = false;
+    for (const auto& reason : result.reasons) named = named || has(reason, plant.reason);
+    check(named, std::string(plant.name) + " must name its reason (" + plant.reason + ")");
+    const auto rows = rowsOf(result, 1);
+    check(has(rows, plant.row), std::string(plant.name) + " must appear in the raw rows: " + plant.row);
+    check(has(readAll(directory / "lane-evidence.json"), "\"complete\": false"), std::string(plant.name) + " must be written as incomplete");
+  }
+  // Host time is recorded as given and never judged: a non-monotonic value shows in the rows and changes nothing.
+  {
+    auto result = syntheticResult();
+    auto& window = *result.lanes[1].capture->timing;
+    window.blocks[10].hostTimeNs = 900;
+    window.blocks[11].hostTimeNs = 400;
+    result.entries[11].hostTimeNs = 12;
+    result.entries[11].hostTimeValid = false;
+    Q::evaluate(result);
+    check(result.complete, "host time must not decide completeness");
+    const auto rows = rowsOf(result, 1);
+    check(has(rows, "\"host_time_ns\":900") && has(rows, "\"host_time_ns\":400"), "host time appears raw, unsynthesized and unfixed");
+    check(has(readAll(directory / "callback-entry.jsonl"), "\"host_time_ns\":12,\"host_time_valid\":false"),
+          "the host time validity flag is recorded with it");
+  }
+  // A missing lane window or lane.
+  {
+    auto result = syntheticResult();
+    result.lanes[3].capture->timing.reset();
+    Q::evaluate(result);
+    check(!result.complete && !result.windowsAligned, "a lane without a window is incomplete");
+    auto three = syntheticResult();
+    three.lanes.pop_back();
+    Q::evaluate(three);
+    check(!three.complete, "three lanes are incomplete");
+  }
+  std::filesystem::remove_all(directory);
+}
+
+void writeFixtureWav(const std::filesystem::path& path, std::size_t frames) {
+  const auto left = toneFixture(frames, 0), right = toneFixture(frames, 1);
+  std::ofstream file(path, std::ios::binary | std::ios::trunc);
+  const auto put32 = [&](std::uint32_t v) { file.write(reinterpret_cast<const char*>(&v), 4); };
+  const auto put16 = [&](std::uint16_t v) { file.write(reinterpret_cast<const char*>(&v), 2); };
+  file.write("RIFF", 4);
+  put32(static_cast<std::uint32_t>(36 + frames * 4));
+  file.write("WAVEfmt ", 8);
+  put32(16); put16(1); put16(2); put32(rate); put32(rate * 4); put16(4); put16(16);
+  file.write("data", 4);
+  put32(static_cast<std::uint32_t>(frames * 4));
+  for (std::size_t n = 0; n < frames; ++n) {
+    put16(static_cast<std::uint16_t>(static_cast<std::int16_t>(left[n] * 32767.0f)));
+    put16(static_cast<std::uint16_t>(static_cast<std::int16_t>(right[n] * 32767.0f)));
+  }
+}
+
+// The worker belongs to the processor: it finishes a capture, and shutdown while it records is clean.
+void checkWorkerLifetime() {
+  const auto directory = std::filesystem::path("quad-worker-test");
+  std::filesystem::remove_all(directory);
+  std::filesystem::create_directories(directory);
+  const auto fixture = directory / "fixture.wav";
+  writeFixtureWav(fixture, 512 * 64 + 16);
+  block = 64;
+  const auto configure = [&](t3k::QuadProcessor& quad, const char* sha) {
+    t3k::QuadProcessor::Qualification qualification;
+    qualification.fixture = fixture;
+    qualification.evidence = directory / "evidence";
+    qualification.requiredSha256 = sha;
+    qualification.warmupSeconds = 0;
+    qualification.audioOnly = true;
+    quad.configureQualification(std::move(qualification));
+  };
+  const auto drive = [&](Host& host, std::size_t blocks, auto&& stop) {
+    std::size_t index = 0;
+    while (index < blocks && !stop()) {
+      (void)run(host, 1, index++);
+      std::this_thread::sleep_for(std::chrono::microseconds(500));
+    }
+  };
+  // 1. A wrong required digest is refused, and the lanes keep playing.
+  {
+    Host host(createQuad);
+    auto& quad = quadOf(host);
+    configure(quad, std::string(64, 'f').c_str());
+    host.prepare(rate, 4096, 2, 2);
+    drive(host, 2000, [&] { return has(quad.qualificationStatus(), "not the one required"); });
+    host.release();
+    check(has(quad.qualificationStatus(), "not the one required"), "a fixture with another SHA-256 must be refused");
+  }
+  // 2. Shutdown while the capture is recording must not hang, crash or leave anything armed.
+  {
+    Host host(createQuad);
+    auto& quad = quadOf(host);
+    configure(quad, "");
+    host.prepare(rate, 4096, 2, 2);
+    drive(host, 4000, [&] { return has(quad.qualificationStatus(), "recording all four lanes"); });
+    check(has(quad.qualificationStatus(), "recording"), "the worker must start recording");
+    (void)run(host, 20);
+    host.release();  // joins the worker while it records
+    check(!quad.captureActive() && !quad.ready(), "release must stop a capture in progress");
+    host.prepare(rate, 4096, 2, 2);  // and the lanes can be prepared again
+    check(quad.ready(), "the lanes must prepare again after a capture was cut short");
+  }  // and destruction joins again
+  // 3. Destruction without release while recording.
+  {
+    auto host = std::make_unique<Host>(createQuad);
+    auto& quad = quadOf(*host);
+    configure(quad, "");
+    host->prepare(rate, 4096, 2, 2);
+    drive(*host, 4000, [&] { return has(quad.qualificationStatus(), "recording all four lanes"); });
+    host.reset();
+  }
+  // 4. A full audio-only run ends, writes the evidence, and says it is not complete.
+  {
+    Host host(createQuad);
+    auto& quad = quadOf(host);
+    configure(quad, "");
+    host.prepare(rate, 4096, 2, 2);
+    drive(host, 6000, [&] {
+      const auto status = quad.qualificationStatus();
+      return has(status, "INCOMPLETE") || has(status, "refused") || has(status, "could not");
+    });
+    host.release();
+    check(has(quad.qualificationStatus(), "INCOMPLETE, evidence at"), "a finished capture must report where its evidence is: " + quad.qualificationStatus());
+    const auto json = readAll(directory / "evidence" / "lane-evidence.json");
+    check(has(json, "\"fixture_sha256\": \"") && !has(json, "\"fixture_sha256\": \"\"") && has(json, "\"complete\": false"),
+          "the worker's evidence carries the fixture digest and is not complete");
+  }
+  block = 128;
+  std::filesystem::remove_all(directory);
+}
+
+void checkPersistence() {
+  using t3k::parseLaunch;
+  const std::vector<std::string_view> ordinary{"--model", "a.nam"};
+  const std::vector<std::string_view> quad{"--a2-lanes", "4"};
+  check(parseLaunch({}).persistsPluginState() && parseLaunch(ordinary).persistsPluginState() &&
+            parseLaunch({"--a2-lanes", "1"}).persistsPluginState(),
+        "the ordinary Standalone keeps restoring and saving its plug-in state");
+  check(!parseLaunch(quad).persistsPluginState(), "four-lane mode must neither restore nor save plug-in state");
 }
 
 }  // namespace
@@ -355,6 +687,10 @@ int main() {
     checkStateIsolation();
     checkReset();
     checkCapture();
+    checkRefusals();
+    checkRawRowsAndCompleteness();
+    checkWorkerLifetime();
+    checkPersistence();
   } catch (const std::exception& error) {
     std::cerr << "FAIL: " << error.what() << '\n';
     return 1;

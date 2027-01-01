@@ -30,6 +30,11 @@ struct LaunchOptions {
   std::string error;  // Non-empty: refuse to start.
 
   bool quad() const noexcept { return lanes == 4; }
+  // The Standalone restores and saves the plug-in state it keeps for the ordinary app. Four-lane
+  // mode does neither: a session must start from its launch options, never from a previous
+  // model, tier or GPU setting, and must not overwrite what the ordinary app saved. The default
+  // single-processor Standalone is unchanged.
+  bool persistsPluginState() const noexcept { return !quad(); }
 };
 
 inline LaunchOptions parseLaunch(const std::vector<std::string_view>& args) {
