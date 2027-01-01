@@ -42,11 +42,11 @@ STANDALONE_TIER_REASON = (
     "Standalone one-instance rows remain usable."
 )
 # The Standalone prints this and embeds it only when it can run four independent processors in one
-# app process (native/src/QuadProcessor.hpp, started with --a2-lanes 4). The installed module itself is
+# app process (native/src/QuadProcessor.hpp, started with --a2-lanes 4 --a2-heard-lane 0). The installed module itself is
 # read and pinned by this command, so the marker describes exactly the bytes under test. The live
 # verifier still requires the process and processor IDs in every four-instance receipt and capture.
 QUAD_LANES_MARKER = b"tone3000.standalone-quad-lanes.v1"
-QUAD_LANES_START = "Start the app with --a2-lanes 4. Use its own settings to stop and restart audio."
+QUAD_LANES_START = "Start the app with --a2-lanes 4 --a2-heard-lane 0. Use its own settings to stop and restart audio."
 
 
 def has_quad_lanes_marker(module_bytes):

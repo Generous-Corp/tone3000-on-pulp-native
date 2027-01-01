@@ -1683,7 +1683,7 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                 blocks = 32 + callbacks * block * 48000 // (rate * 128)
                 status = gate.a2_status(blocks, added)
                 receipt.update(model_sha256=gate.A2_MODEL_SHA256, a2_model_variant=tier,
-                               a2_session_id=session, rendered_output_sha256=audio_hash("mix"),
+                               a2_session_id=session, rendered_output_sha256=audio_hash("output-0" if (fmt, receipt["instance_count"]) == ("Standalone", 4) else "mix"),
                                reported_pdc_samples={44100: 735, 48000: 768, 96000: 1612}[rate],
                                a2_model_id=gate.A2_MODEL_IDS[tier], a2_calibration_record=record,
                                a2_calibration_record_sha256=hashlib.sha256(self.records[record]).hexdigest(),
@@ -1830,6 +1830,14 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                     binding[field] = lane[field] = value
                 with self.subTest(tier=tier, field=field, values=values), self.assertRaisesRegex(ValueError, reason):
                     check(r, c)
+
+            # The heard lane is fixed at 0: a rendered output equal to lane 1, 2 or 3 is refused, and lane 0's passes.
+            for heard in (1, 2, 3):
+                r, c = deepcopy(receipt), deepcopy(capture)
+                r["rendered_output_sha256"] = c["rendered_output_sha256"] = r["a2_lane_evidence"][heard]["output_sha256"]
+                with self.subTest(tier=tier, heard=heard), self.assertRaisesRegex(ValueError, "heard lane 0"):
+                    check(r, c)
+            self.assertEqual(receipt["rendered_output_sha256"], receipt["a2_lane_evidence"][0]["output_sha256"])
 
             # Even when the receipt and capture agree, each processor needs its own audio and GPU delivery.
             first = capture["lanes"][0]

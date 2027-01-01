@@ -313,7 +313,7 @@ class LiveHostPreflight(unittest.TestCase):
                 self.assertEqual([c["blocked_cell_count"] for c in report["required_collections"]], [0, 0, 0])
                 self.assertTrue(all("reason" not in c for c in report["required_collections"]))
                 self.assertEqual(report["required_collection_size"], 90)
-                self.assertIn("--a2-lanes 4", report["manual_checklist"][2]["instruction"])
+                self.assertIn("--a2-lanes 4 --a2-heard-lane 0", report["manual_checklist"][2]["instruction"])
                 self.assertNotIn("Use only the pending one-instance rows", report["manual_checklist"][2]["instruction"])
                 self.assertEqual(report["standalone_four_lane"]["status"], "present_in_module")
                 self.assertEqual(report["installed_module"]["sha256"], samples.digest(self.module))

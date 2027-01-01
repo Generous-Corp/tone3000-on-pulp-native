@@ -233,9 +233,11 @@ def verify(record_path: Path, out_dir: Path, source_path: Path | None = None, *,
         _check_row(row, f"the {target} Hz row", rate=target)
         if row["frames"] != original["frames"] * target // SOURCE_RATE:
             raise FixtureError(f"the {target} Hz row's frame count does not follow from the original's")
+    payloads = {}
     for row, target in zip(derived, TARGETS):
         path = out_dir / row["file"]
-        data = path.read_bytes()
+        data = path.read_bytes()  # The only read of this file: it is hashed, validated and compared from this buffer.
+        payloads[row["file"]] = data
         if sha256(data) != row["sha256"]:
             raise FixtureError(f"{row['file']} does not match the record's SHA-256")
         rate, channels, frames = _float_wav_shape(data)
@@ -251,7 +253,7 @@ def verify(record_path: Path, out_dir: Path, source_path: Path | None = None, *,
         if source_path is None:
             raise FixtureError("--rebuild needs --source")
         for row in derived:
-            if derive(source, row["sample_rate"]) != (out_dir / row["file"]).read_bytes():
+            if derive(source, row["sample_rate"]) != payloads[row["file"]]:
                 raise FixtureError(f"{row['file']} is not what the method derives from the source")
     return record
 

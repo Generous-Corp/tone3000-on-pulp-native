@@ -455,6 +455,8 @@ t3k::QuadProcessor::CaptureResult syntheticResult() {
   result.callbacks = 512;
   result.recorderValid = result.recorderComplete = true;
   result.machNumer = result.machDenom = 1;
+  result.heardLane = result.launchHeardLane = 0;
+  result.heardMask = 1;
   result.fixtureSha256 = std::string(64, 'b');
   result.fixtureFrames = 70000;
   for (std::size_t j = 0; j < 512; ++j)
@@ -564,7 +566,8 @@ void checkRawRowsAndCompleteness() {
   {
     // A nonzero heard lane is recorded, and that lane's output is the pinned rendered output.
     auto heard = syntheticResult();
-    heard.heardLane = 2;
+    heard.heardLane = heard.launchHeardLane = 2;
+    heard.heardMask = 4;
     const auto heardDirectory = std::filesystem::path("quad-heard2-evidence");  // Kept: the Python checker reads it.
     std::filesystem::remove_all(heardDirectory);
     check(Q::writeEvidence(heard, heardDirectory).has_value(), "evidence for a nonzero heard lane must be written");
@@ -578,12 +581,12 @@ void checkRawRowsAndCompleteness() {
       const auto from = json.find("\"output_f32le_sha256\": \"", at);
       return json.substr(from + 24, 64);
     };
-    check(has(json, "\"heard_lane\": 2,") && has(json, "\"heard_lane_fixed_for_window\": true") &&
+    check(has(json, "\"heard_lane_index\": 2,") && has(json, "\"launch_heard_lane_index\": 2,") && has(json, "\"heard_lane_fixed\": true") &&
               has(json, "\"heard_output_f32le_file\": \"lane-2-output.f32le\""),
           "the manifest names the heard lane and its output payload");
     check(key("heard_output_f32le_sha256") == laneOutput(2) && key("heard_output_f32le_sha256") != laneOutput(0),
           "the pinned rendered output is the heard lane's output, not lane 0's");
-    check(has(readAll(heardDirectory / "callback-entry.jsonl"), "\"heard_lane\":2,"), "every entry row records the heard lane");
+    check(has(readAll(heardDirectory / "callback-entry.jsonl"), "\"heard_lane_index\":2,"), "every entry row records the heard lane");
     auto outOfRange = syntheticResult();
     outOfRange.heardLane = 9;
     check(!Q::writeEvidence(outOfRange, "quad-heard-bad").has_value(), "a heard lane outside the four is refused");
@@ -673,6 +676,10 @@ void checkRawRowsAndCompleteness() {
          for (std::size_t j = 101; j < 512; ++j) { b[j].before.gpuBlocks += 0; }
          b[101].before.gpuBlocks = b[100].after.gpuBlocks + 1; },
        "\"outer_index\":100", "between callbacks"},
+      {"device copy lane differs from launch", [](Q::CaptureResult& r) { r.launchHeardLane = 1; },
+       "\"outer_index\":0", "chosen at launch"},
+      {"device copy saw another lane too", [](Q::CaptureResult& r) { r.heardMask = 3; }, "\"outer_index\":0", "chosen at launch"},
+      {"no device copy observed", [](Q::CaptureResult& r) { r.heardMask = 0; }, "\"outer_index\":0", "chosen at launch"},
       {"recorder invalid", [](Q::CaptureResult& r) { r.recorderValid = false; }, "\"outer_index\":0", "audio recorder"},
       {"size varied", [](Q::CaptureResult& r) { r.framesVaried = true; }, "\"outer_index\":0", "callback size varied"},
   };
@@ -785,7 +792,59 @@ void checkHeardLaneCapture() {
   const auto directory = std::filesystem::path("quad-heard2-real");
   std::filesystem::remove_all(directory);
   check(t3k::QuadProcessor::writeEvidence(*result, directory).has_value(), "evidence written for the heard-lane capture");
-  check(has(readAll(directory / "lane-evidence.json"), "\"heard_lane\": 2,"), "the real manifest names lane 2");
+  check(has(readAll(directory / "lane-evidence.json"), "\"heard_lane_index\": 2,") && has(readAll(directory / "lane-evidence.json"), "\"launch_heard_lane_index\": 2,"), "the real manifest names lane 2");
+  block = 128;
+}
+
+// The fixture a capture reports is frozen at preparation: a replacement cannot rename its samples.
+void checkFixtureFreeze() {
+  block = 64;
+  const std::size_t frames = t3k::A2LaneAudioRecorder::maximumCallbacks * 128 + 3;
+  const auto shaA = std::string(64, 'a'), shaB = std::string(64, 'b');
+  auto host = makeQuad();
+  auto& quad = quadOf(*host);
+  host->release();
+  host->prepare(rate, 4096, 2, 2);
+  (void)run(*host, 40);
+  // Replaced after preparation: the prepared recorder is retired, so nothing is armed against fixture A under B's name.
+  check(quad.setCaptureFixture(toneFixture(frames, 0), toneFixture(frames, 1), shaA) && quad.prepareCapture(), "prepare against fixture A");
+  check(quad.setCaptureFixture(toneFixture(frames + 1000, 1), toneFixture(frames + 1000, 0), shaB), "a fixture may be replaced while idle");
+  check(!quad.armAudioCapture(1), "replacing the fixture after preparation must retire the preparation");
+  check(quad.prepareCapture() && quad.armAudioCapture(1), "preparing again binds the new fixture");
+  (void)run(*host, 512, 40);
+  check(quad.captureFinished(), "finished");
+  // Replaced after completion, before the result is taken: refused, so A's samples can never carry B's digest.
+  check(!quad.setCaptureFixture(toneFixture(frames, 0), toneFixture(frames, 1), shaA), "a finished capture's fixture cannot be replaced before it is taken");
+  const auto result = quad.takeCapture();
+  check(result && result->fixtureSha256 == shaB && result->fixtureFrames == frames + 1000,
+        "the result carries the frozen sha and length of the fixture it was prepared with");
+  // After it is taken, a replacement is allowed and does not touch the result already held.
+  check(quad.setCaptureFixture(toneFixture(frames, 0), toneFixture(frames, 1), shaA), "replace after completion and take");
+  check(result && result->fixtureSha256 == shaB, "the taken result keeps its own frozen provenance");
+  check(!quad.armAudioCapture(1), "and the recorder is not armed for a fixture that was not prepared");
+  block = 128;
+}
+
+// A callback whose lanes cannot be dispatched ends the capture at once, as missed and incomplete.
+void checkDispatchFailureEndsCapture() {
+  block = 64;
+  auto host = makeQuad();
+  auto& quad = quadOf(*host);
+  host->release();
+  host->prepare(rate, 64, 2, 2);  // The lanes hold 64 frames at most.
+  (void)run(*host, 40);
+  const std::size_t frames = t3k::A2LaneAudioRecorder::maximumCallbacks * 128 + 3;
+  check(quad.setCaptureFixture(toneFixture(frames, 0), toneFixture(frames, 1), std::string(64, 'a')) && quad.prepareCapture() &&
+            quad.armAudioCapture(1),
+        "arm for the dispatch failure path");
+  (void)run(*host, 30, 40);
+  block = 4096;  // Larger than anything the lanes were prepared for.
+  (void)run(*host, 1, 70);
+  block = 64;
+  check(quad.captureFinished(), "a failed dispatch during recording must end the capture at that callback");
+  const auto result = quad.takeCapture();
+  check(result && result->missedCallbacks == 1 && !result->complete && result->callbacks < 512,
+        "it is counted as missed, incomplete and short of capacity");
   block = 128;
 }
 
@@ -968,6 +1027,8 @@ int main() {
     section("missed-callback-path", checkMissedCallbackPath);
     section("mismatched-counts", checkMismatchedCounts);
     section("heard-lane-capture", checkHeardLaneCapture);
+    section("fixture-freeze", checkFixtureFreeze);
+    section("dispatch-failure-ends-capture", checkDispatchFailureEndsCapture);
   } catch (const std::exception& error) {
     std::cerr << "FAIL: " << error.what() << '\n';
     return 1;

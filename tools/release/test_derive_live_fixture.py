@@ -4,6 +4,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 import derive_live_fixture as tool
 
@@ -232,6 +233,30 @@ class RecordContradictions(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         self.check(data, rebuild)
         path.write_bytes(good)
+
+    def test_a_file_swapped_between_reads_cannot_pass_a_rebuild(self):
+        # The first read returns a repinned, altered payload; any later read of that path returns the genuine bytes.
+        row = self.clean["derived"][0]
+        path = self.dir / row["file"]
+        genuine = path.read_bytes()
+        altered = bytearray(genuine)
+        altered[100] ^= 0x40
+        data = json.loads(json.dumps(self.clean))
+        data["derived"][0]["sha256"] = tool.sha256(bytes(altered))
+        self.record.write_text(json.dumps(data))
+        reads = []
+        real = Path.read_bytes
+
+        def swapped(target):
+            if target == path:
+                reads.append(1)
+                return bytes(altered) if len(reads) == 1 else genuine
+            return real(target)
+
+        with mock.patch.object(Path, "read_bytes", swapped):
+            with self.assertRaises(ValueError):
+                tool.verify(self.record, self.dir, self.source, rebuild=True, expected_sha256=self.pin)
+        self.assertEqual(len(reads), 1, "each derived file is read exactly once")
 
     def test_method_fields_need_their_exact_json_types(self):
         for key, bad in (("version", True), ("version", 1.0), ("zero_crossings_each_side", 16.0),

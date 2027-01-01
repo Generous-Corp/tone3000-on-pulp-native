@@ -35,12 +35,15 @@ def check_manifest(directory: Path, expected_heard_lane=None):
     manifest = json.loads((directory / "lane-evidence.json").read_text())
     if not isinstance(manifest, dict) or manifest.get("schema") != SCHEMA:
         raise EvidenceError("not a lane-evidence manifest")
-    heard = _uint(manifest.get("heard_lane"), "heard_lane")
+    heard = _uint(manifest.get("heard_lane_index"), "heard_lane_index")
+    launch = _uint(manifest.get("launch_heard_lane_index"), "launch_heard_lane_index")
+    if launch != heard or manifest.get("observed_heard_lane_mask") != 1 << heard:
+        raise EvidenceError("the lane copied to the device is not the lane chosen at launch")
     if heard >= LANES:
-        raise EvidenceError("heard_lane is not one of the four lanes")
+        raise EvidenceError("heard_lane_index is not one of the four lanes")
     if expected_heard_lane is not None and heard != expected_heard_lane:
-        raise EvidenceError(f"heard_lane is {heard}, not the requested {expected_heard_lane}")
-    if manifest.get("heard_lane_fixed_for_window") is not True:
+        raise EvidenceError(f"heard_lane_index is {heard}, not the requested {expected_heard_lane}")
+    if manifest.get("heard_lane_fixed") is not True:
         raise EvidenceError("the heard lane must be fixed for the window")
     lanes = manifest.get("lanes")
     if not isinstance(lanes, list) or len(lanes) != LANES:
@@ -79,7 +82,7 @@ def check_manifest(directory: Path, expected_heard_lane=None):
     if _sha(entry) != manifest["callback_entry_sha256"]:
         raise EvidenceError("the callback entry file does not match its digest")
     rows = [json.loads(line) for line in entry.read_text().splitlines() if line]
-    if len(rows) != manifest["callback_count"] or any(row.get("heard_lane") != heard for row in rows):
+    if len(rows) != manifest["callback_count"] or any(row.get("heard_lane_index") != heard for row in rows):
         raise EvidenceError("a callback entry row names another heard lane, or rows are missing")
     return manifest
 

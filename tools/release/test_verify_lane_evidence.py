@@ -21,9 +21,10 @@ def wav_of(pcm):
 def build(directory, heard=2, callbacks=4):
     directory.mkdir(parents=True, exist_ok=True)
     window = "w-1-48000-1-4"
-    rows = "".join(json.dumps({"index": j, "heard_lane": heard}) + "\n" for j in range(callbacks))
+    rows = "".join(json.dumps({"index": j, "heard_lane_index": heard}) + "\n" for j in range(callbacks))
     (directory / "callback-entry.jsonl").write_text(rows)
-    manifest = {"schema": tool.SCHEMA, "window_id": window, "heard_lane": heard, "heard_lane_fixed_for_window": True,
+    manifest = {"schema": tool.SCHEMA, "window_id": window, "heard_lane_index": heard, "launch_heard_lane_index": heard, "observed_heard_lane_mask": 1 << heard,
+                "heard_lane_fixed": True,
                 "callback_count": callbacks, "callback_entry_file": "callback-entry.jsonl",
                 "callback_entry_sha256": sha(rows.encode()), "lanes": []}
     for lane in range(4):
@@ -66,7 +67,7 @@ class LaneEvidence(unittest.TestCase):
         self.assertNotEqual(manifest["heard_output_f32le_sha256"], manifest["lanes"][0]["output_f32le_sha256"])
 
     def test_pointing_at_another_lane_is_refused_even_after_repinning_the_manifest(self):
-        data = dict(self.manifest, heard_lane=0)
+        data = dict(self.manifest, heard_lane_index=0, launch_heard_lane_index=0, observed_heard_lane_mask=1)
         write(self.dir, data)  # heard_lane changed, the pin left on lane 2
         with self.assertRaisesRegex(tool.EvidenceError, "rendered output"):
             tool.check_manifest(self.dir)
@@ -86,6 +87,13 @@ class LaneEvidence(unittest.TestCase):
         with self.assertRaisesRegex(tool.EvidenceError, "requested 2"):
             tool.check_manifest(self.dir, expected_heard_lane=2)
 
+    def test_launch_selection_and_observed_lane_must_agree_with_the_heard_lane(self):
+        for change in ({"launch_heard_lane_index": 0}, {"observed_heard_lane_mask": 1}, {"observed_heard_lane_mask": 6},
+                       {"heard_lane_fixed": False}):
+            write(self.dir, dict(self.manifest, **change))
+            with self.subTest(change=change), self.assertRaises(tool.EvidenceError):
+                tool.check_manifest(self.dir)
+
     def test_tampered_payload_wav_or_digest_is_refused(self):
         (self.dir / "lane-1-output.f32le").write_bytes(b"\0" * 32)
         with self.assertRaises(tool.EvidenceError):
@@ -98,7 +106,7 @@ class LaneEvidence(unittest.TestCase):
 
     def test_bad_heard_lane_values_and_reused_processor_ids_are_refused(self):
         for value in (4, -1, True, 2.0, "2"):
-            data = dict(self.manifest, heard_lane=value)
+            data = dict(self.manifest, heard_lane_index=value)
             write(self.dir, data)
             with self.subTest(value=repr(value)):
                 with self.assertRaises(tool.EvidenceError):

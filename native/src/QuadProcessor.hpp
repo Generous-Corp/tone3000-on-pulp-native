@@ -94,7 +94,8 @@ public:
   };
 
   QuadProcessor() : QuadProcessor(Options{}) {}
-  explicit QuadProcessor(Options options) : heardLane_(options.heardLane < laneCount ? options.heardLane : 0) {
+  explicit QuadProcessor(Options options)
+      : launchHeardLane_(options.heardLane), heardLane_(options.heardLane < laneCount ? options.heardLane : 0) {
     for (std::size_t lane = 0; lane < laneCount; ++lane) {
       const bool heard = lane == heardLane_;
       // Only the heard lane, which owns the editor, keeps the editor preference file.
@@ -262,7 +263,7 @@ public:
         missedCallbacks_.fetch_add(1, std::memory_order_relaxed);
         StandaloneLanes::Inputs none{};
         (void)recorder_.write(captureCallback_, inputs, none);
-        exitStamp.finish = advanceCapture();
+        exitStamp.finish = true;  // A failed dispatch ends the capture: it is incomplete and is not recorded to capacity.
       }
       return;
     }
@@ -273,9 +274,12 @@ public:
       exitStamp.finish = advanceCapture();
     }
     const auto& heard = outputs[heardLane_];
-    if (heard.num_channels() == 2 && heard.num_samples() == output.num_samples())
+    if (heard.num_channels() == 2 && heard.num_samples() == output.num_samples()) {
       for (std::size_t channel = 0; channel < 2; ++channel)
         std::copy_n(heard.channel_ptr(channel), heard.num_samples(), output.channel_ptr(channel));
+      // What the device actually got in this window, published with `finished`.
+      if (capturing) heardMask_.fetch_or(1u << heardLane_, std::memory_order_relaxed);
+    }
   }
 
   // ---- qualification capture ----------------------------------------------
@@ -291,7 +295,11 @@ public:
   // loaded, carried into the evidence so a reviewer can chain original,
   // derived fixture and lanes.
   bool setCaptureFixture(std::vector<float> left, std::vector<float> right, std::string fileSha256 = {}) {
-    if (captureActive()) return false;
+    // A finished capture not yet taken still needs the fixture it was made with. A new fixture
+    // also retires the prepared recorder, so the next capture must be prepared against it.
+    if (captureActive() || captureFinished()) return false;
+    recorder_.clear();
+    entries_.clear();
     fixtureLeft_ = std::move(left);
     fixtureRight_ = std::move(right);
     fixtureSha256_ = std::move(fileSha256);
@@ -325,6 +333,10 @@ public:
       return refuse("the fixture is missing, too short, silent, or the rate is not 44.1, 48 or 96 kHz");
     }
     entries_.assign(recorder_.status().capacityCallbacks, EntryRow{});
+    // Provenance is frozen here and only this copy is reported.
+    frozenSha_ = fixtureSha256_;
+    frozenFrames_ = fixtureLeft_.size();
+    frozenPath_ = qualification_.fixture.string();
     return true;
   }
 
@@ -373,12 +385,15 @@ public:
     std::uint32_t processId = 0;
     std::uint32_t sampleRate = 0;
     std::uint32_t blockFrames = 0;
-    std::string fixtureSha256;  // Empty when the caller did not supply it.
+    std::string fixtureSha256;  // Empty when the caller did not supply it. Frozen at prepareCapture().
     std::size_t fixtureFrames = 0;
+    std::string fixturePath;
     std::size_t callbacks = 0;
     std::uint32_t machNumer = 0, machDenom = 0;  // mach_timebase_info, 0 when not on macOS.
     bool framesVaried = false, recorderComplete = false;
     std::size_t heardLane = 0;          // The lane copied to the device. Constant for the window.
+    std::size_t launchHeardLane = 0;    // The lane asked for at launch (--a2-heard-lane).
+    std::uint32_t heardMask = 0;        // Bit n: lane n's output was copied to the device during the window.
     std::uint32_t missedCallbacks = 0;  // Callbacks that could not be processed while recording.
     // complete is evaluate()'s verdict: recorder valid, every callback present, every lane's own
     // window exactly the recorded callbacks, and no fallback, protected CPU delivery, dropout or
@@ -402,12 +417,15 @@ public:
     result.sampleRate = status.sampleRate;
     result.blockFrames = static_cast<std::uint32_t>(status.blockFrames);
     result.callbacks = status.callbacks;
-    result.fixtureSha256 = fixtureSha256_;
-    result.fixtureFrames = fixtureLeft_.size();
     result.recorderValid = status.valid;
     result.recorderComplete = status.complete;
     result.framesVaried = framesVaried_.load(std::memory_order_acquire);
     result.heardLane = heardLane_;
+    result.launchHeardLane = launchHeardLane_;
+    result.heardMask = heardMask_.load(std::memory_order_acquire);
+    result.fixtureSha256 = frozenSha_;
+    result.fixtureFrames = frozenFrames_;
+    result.fixturePath = frozenPath_;
     result.missedCallbacks = missedCallbacks_.load(std::memory_order_acquire);
     result.entries.assign(entries_.begin(),
                           entries_.begin() + static_cast<std::ptrdiff_t>(std::min(entries_.size(), status.callbacks)));
@@ -458,6 +476,8 @@ public:
         no("observed entry time does not increase at callback " + std::to_string(j));
         break;
       }
+    if (result.heardLane != result.launchHeardLane || result.heardMask != (1u << result.heardLane))
+      no("the lane copied to the device is not exactly the lane chosen at launch");
     if (result.missedCallbacks) no(std::to_string(result.missedCallbacks) + " callback(s) could not be processed while recording");
     for (std::size_t j = 0; j < result.entries.size(); ++j) {
       const auto& row = result.entries[j];
@@ -614,7 +634,7 @@ public:
       const auto& row = result.entries[j];
       entry << "{\"index\":" << j << ",\"observed_entry_steady_ns\":" << row.steadyNs
             << ",\"observed_entry_mach_ticks\":" << row.machTicks << ",\"outer_exit_steady_ns\":" << row.exitSteadyNs
-            << ",\"outer_exit_mach_ticks\":" << row.exitMachTicks << ",\"cycle_ns\":" << row.steadyNs << ",\"heard_lane\":" << result.heardLane
+            << ",\"outer_exit_mach_ticks\":" << row.exitMachTicks << ",\"cycle_ns\":" << row.steadyNs << ",\"heard_lane_index\":" << result.heardLane
             << ",\"schedule_valid\":false,\"frames\":" << row.frames
             << ",\"host_time_ns\":" << row.hostTimeNs << ",\"host_time_valid\":" << flag(row.hostTimeValid) << "}\n";
     }
@@ -632,10 +652,13 @@ public:
          << "  \"block_size\": " << result.blockFrames << ",\n"
          << "  \"fixture_sha256\": \"" << result.fixtureSha256 << "\",\n"
          << "  \"fixture_frames\": " << result.fixtureFrames << ",\n"
+         << "  \"fixture_path\": \"" << escape(result.fixturePath) << "\",\n"
          << "  \"callback_count\": " << result.callbacks << ",\n"
          << "  \"window_id\": \"" << windowId << "\",\n"
-         << "  \"heard_lane\": " << result.heardLane << ",\n"
-         << "  \"heard_lane_fixed_for_window\": true,\n"
+         << "  \"heard_lane_index\": " << result.heardLane << ",\n"
+         << "  \"launch_heard_lane_index\": " << result.launchHeardLane << ",\n"
+         << "  \"observed_heard_lane_mask\": " << result.heardMask << ",\n"
+         << "  \"heard_lane_fixed\": true,\n"
          << "  \"heard_output_f32le_file\": \"lane-" << result.heardLane << "-output.f32le\",\n"
          << "  \"heard_output_f32le_sha256\": \"" << heardSha << "\",\n"
          << "  \"first_outer_index\": 0,\n  \"last_outer_index\": " << (result.callbacks ? result.callbacks - 1 : 0) << ",\n"
@@ -799,6 +822,7 @@ private:
     }
     std::fill(entries_.begin(), entries_.end(), EntryRow{});
     missedCallbacks_.store(0, std::memory_order_relaxed);
+    heardMask_.store(0, std::memory_order_relaxed);
     captureEarliestNs_.store(earliestNs, std::memory_order_relaxed);
     captureMode_.store(CaptureMode::armed, std::memory_order_release);
     return true;
@@ -978,6 +1002,7 @@ private:
   }
 
   // Fixed for the object's life: the lane copied to the device never changes during a window.
+  const std::size_t launchHeardLane_ = 0;  // As given at launch (--a2-heard-lane), before any clamping.
   const std::size_t heardLane_ = 0;
   std::array<std::unique_ptr<Lane>, laneCount> lanes_;
   std::array<std::unique_ptr<pulp::state::StateStore>, laneCount> stores_;
@@ -989,6 +1014,9 @@ private:
   Recorder recorder_;
   std::vector<float> fixtureLeft_, fixtureRight_;
   std::string fixtureSha256_;
+  std::string frozenSha_, frozenPath_;  // Copied at prepareCapture(); the only fixture provenance a result carries.
+  std::size_t frozenFrames_ = 0;
+  std::atomic<std::uint32_t> heardMask_{0};
   std::vector<EntryRow> entries_;  // Sized by prepareCapture(); the audio thread writes it while running.
   std::atomic<CaptureMode> captureMode_{CaptureMode::idle};
   std::atomic<std::uint64_t> captureEarliestNs_{0};

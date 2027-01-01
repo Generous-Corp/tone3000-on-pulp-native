@@ -633,7 +633,7 @@ Standalone preflight exits 2 with status `blocked`, retains all 18 rows and mark
 the nine one-instance rows `pending`. Both explicit collections then remain
 blocked at 81 usable cells out of 90 each. With the marker, the nine cells are
 `pending`, the report carries `standalone_four_lane`, and the preflight
-checklist tells the operator to start the app with `--a2-lanes 4`. The marker
+checklist tells the operator to start the app with `--a2-lanes 4 --a2-heard-lane 0`. The marker
 only says the app can host four lanes. The receipt verifier still requires a
 positive `process_id` equal to the loaded module's, and a distinct positive
 `processor_id` for each lane, in the binding and in the capture lane.
@@ -721,7 +721,8 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   row's `after` (a change between callbacks is a contradiction), and the total must
   advance by exactly the window's 128-frame model quanta (`callbacks * block * 48000 / (rate * 128)`).
   An invalid callback while recording (lanes not ready, a shape mismatch, a lane
-  dispatch failure) is counted as missed and ends the capture. Any failure makes
+  dispatch failure) is counted as missed and ends the capture at that callback, incomplete and short
+  of capacity. Any failure makes
   it false, and `incomplete_reasons` names each cause. Nothing is patched up or
   retried.
 - **`lane-evidence.json` manifest (schema `tone3000.standalone-lane-evidence.v1`).**
@@ -729,8 +730,11 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   window, named by `window_id` (string, `w-<process_id>-<sample_rate>-<first cycle_ns>-<last cycle_ns>`).
   Top level: `process_id` (uint), `sample_rate` (uint), `block_size` (uint),
   `fixture_sha256` (string), `fixture_frames` (uint), `callback_count` (uint),
-  `window_id` (string), `heard_lane` (uint 0-3: the lane the device copy used, fixed for the
-  whole window because it is set at construction), `heard_lane_fixed_for_window` (bool true),
+  `window_id` (string), `heard_lane_index` (uint 0-3: the lane the device copy used),
+  `launch_heard_lane_index` (uint: `--a2-heard-lane` as given, default 0),
+  `observed_heard_lane_mask` (uint: bit n set when lane n's output was copied to the device during
+  the window; it must equal `1 << launch_heard_lane_index`, else the capture is incomplete),
+  `heard_lane_fixed` (bool true: set at launch, no runtime switching),
   `heard_output_f32le_file` and `heard_output_f32le_sha256` (strings: the heard lane's output
   payload, equal to that lane's `output_f32le_*`; this is the window's rendered output a
   producer compares with `mix_sha256`/`rendered_output_sha256`), `first_outer_index` (uint, 0), `last_outer_index` (uint,
@@ -746,12 +750,23 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   `outer_index`). The `.f32le` file is the bare interleaved little-endian float32 payload, with no
   header, and is byte-for-byte the data chunk of the same-named `.wav`. The digests are of file
   bytes. `fixture_sha256` is the digest of the fixture file the app loaded. Every row of
-  `callback-entry.jsonl` also carries `heard_lane`.
+  `callback-entry.jsonl` also carries `heard_lane_index`. For the 0.0.5 explicit four-processor
+  Standalone release cells the heard lane is fixed at 0 (`--a2-heard-lane 0`, the launch command the
+  preflight emits), and the verifier requires `rendered_output_sha256` to equal lane 0's
+  `output_sha256`; a nonzero heard lane is a diagnostic mode only.
   `tools/release/verify_lane_evidence.py <evidence dir> [expected heard lane]` (or
   `check_manifest(dir, expected_heard_lane)`) re-hashes every file, checks each payload equals
   its WAV's data chunk, and that the heard lane agrees in the manifest, the pinned output and
   every entry row. Passing the lane the producer asked for is what defeats a manifest and entry
   file repinned consistently to another lane. It checks raw agreement only.
+- **Fixture provenance is frozen at preparation.** `fixture_sha256`, `fixture_frames` and
+  `fixture_path` are copied when the capture is prepared and only that copy is reported. Replacing
+  the fixture after preparation retires the prepared recorder (nothing arms until it is prepared
+  again), and replacing it after a capture finished, before it is taken, is refused.
+- **Open gate: no real GPU delivery yet.** Every row of successful A2 GPU delivery in this
+  repository's tests is synthetic. The timing, counter and continuity rules are proven against
+  constructed rows and the headless CPU path only. A real four-lane GPU run has not been done, and
+  nothing here is evidence of one.
 - **Loading the fixture.** The file is read once into one byte buffer whose size
   was checked, that buffer is hashed, and the same buffer is decoded (stereo PCM
   16/24/32 or float32, at the device rate). A wrong pin, another rate, a
@@ -773,7 +788,7 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   the derived file and `--a2-lane-fixture-sha256 <selected WAV sha256>`, which refuses a
   different file. `lane-evidence.json` then carries `fixture_sha256` (the bytes
   the app loaded), `fixture_frames`, and per lane `path_offset_frames`,
-  `path_gain` and `input_sha256`, so a reviewer chains original, derived fixture
+  `path_gain` and `input_wav_sha256`/`input_f32le_sha256`, so a reviewer chains original, derived fixture
   and each lane's input. Lane input is `fixture[n + offset] * gain`.
 - This is raw app-side evidence. It is not a `tone3000.live-a2-capture.v1`
   record: the host schedule (`scheduled_start_ns`, deadlines) and the
