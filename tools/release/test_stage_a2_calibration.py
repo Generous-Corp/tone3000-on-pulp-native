@@ -116,6 +116,20 @@ class StagingTest(unittest.TestCase):
         self.assertEqual(self.command(self.stage_args()).splitlines(), expected_pins)
         self.assertEqual({path: path.stat().st_mtime_ns for path in previous}, previous)
 
+    def test_release_policy_rejects_other_valid_pair_and_v004_with_matching_sdk(self):
+        self.command(self.stage_args())  # reviewed M5 control
+        approvals = deepcopy(self.approvals)
+        for row in approvals["records"]:
+            old = row["filename"]
+            row["filename"] = old.replace("Mac17,7-26C62", "Mac9,6-25A100a")
+            (self.inputs / row["filename"]).write_bytes(PAYLOADS[old])
+        pin = self.write_manifest(approvals)
+        self.command(self.stage_args(**{"manifest-sha256": pin}), "inventory must be exactly")
+        approvals["sdk_version"] = APPROVED_SDK.sdk
+        pin = self.write_manifest(approvals)
+        self.command(self.stage_args(**{"manifest-sha256": pin, "sdk-version": APPROVED_SDK.sdk,
+                                        "release-version": "0.0.4"}), "has no reviewed A2 calibration pair")
+
     def test_independent_manifest_digest_is_required_and_checked_before_parsing(self):
         self.command(self.stage_args(**{"manifest-sha256": None}), "required")
         self.command(self.stage_args(**{"manifest-sha256": "bad"}), "independently supplied")
@@ -462,16 +476,18 @@ class StagingTest(unittest.TestCase):
     def test_cmake_rejects_calibration_for_other_product_versions(self):
         for product in ("0.0.4", "0.0.50", "0.0.5-r1", ""):
             with self.subTest(product=product):
+                approvals = dict(self.approvals, sdk_version=APPROVED_SDK.sdk if product == "0.0.4" else SDK)
+                manifest_hash = self.write_manifest(approvals)
                 result = self.cmake(
                     f'set(T3K_BUILD_VERSION "{product}")\n'
-                    f'set(Pulp_VERSION "{SDK}")\ninclude("{CMAKE_MODULE}")',
+                    f'set(Pulp_VERSION "{APPROVED_SDK.sdk if product == "0.0.4" else SDK}")\ninclude("{CMAKE_MODULE}")',
                     f"-DPython3_EXECUTABLE={sys.executable}",
                     f"-DT3K_A2_CALIBRATION_MANIFEST={self.manifest}",
-                    f"-DT3K_A2_CALIBRATION_MANIFEST_SHA256={self.manifest_hash}",
+                    f"-DT3K_A2_CALIBRATION_MANIFEST_SHA256={manifest_hash}",
                     f"-DT3K_A2_CALIBRATION_PROVIDER_BUILD={PROVIDER}",
                 )
                 self.assertNotEqual(result.returncode, 0, result.stdout)
-                self.assertIn("A2 calibration:", result.stderr)
+                self.assertIn("has no reviewed A2 calibration pair" if product == "0.0.4" else "A2 calibration:", result.stderr)
                 self.assertFalse((self.root / "Tone3000A2Calibration").exists())
 
     def test_calibration_uses_exact_successor_pin(self):
@@ -514,7 +530,7 @@ class StagingTest(unittest.TestCase):
         fixture = Path(tempfile.mkdtemp(prefix=".a2-admission-fixture-", dir=SCRIPT.parent))
         self.addCleanup(lambda: shutil.rmtree(fixture, ignore_errors=True))
         inputs = fixture / "approved inputs"
-        options = timing_fixtures(inputs, sdk=SDK, provider=PROVIDER)
+        options = timing_fixtures(inputs, sdk=SDK, provider=PROVIDER, revision=APPROVED_SDK_V005.pulp)
         project = fixture / "CMakeLists.txt"
         project.write_text(
             "cmake_minimum_required(VERSION 3.24)\n"
@@ -533,7 +549,7 @@ class StagingTest(unittest.TestCase):
             "add_library(Pulp::host INTERFACE IMPORTED)\n"
             "set(T3K_A2_PROVIDER_API_AVAILABLE ON CACHE BOOL \"fixture provider\")\n"
             "if(NOT T3K_FORMAT_TEST_ONLY)\n"
-            "  t3k_add_a2_admission_renderer(Tone3000Native renderer.cpp 0.0.4)\n"
+            "  t3k_add_a2_admission_renderer(Tone3000Native renderer.cpp 0.0.5)\n"
             "endif()\n"
             "t3k_add_a2_calibration_resources(Tone3000Native)\n"
         )
@@ -592,7 +608,7 @@ class StagingTest(unittest.TestCase):
         self.assertTrue(private.is_dir())
         info = plistlib.loads((private / "Info.plist").read_bytes())
         self.assertEqual(info["CFBundleIdentifier"], "com.generouscorp.tone3000.a2admission")
-        self.assertEqual(info["CFBundleVersion"], "0.0.4")
+        self.assertEqual(info["CFBundleVersion"], "0.0.5")
         self.assertTrue((private / "MacOS" / ADMISSION_EXECUTABLE_NAME).is_file())
         self.assertEqual(set(os.listdir(private / "Resources" / RESOURCE_NAME)), set(PAYLOADS))
         self.assertTrue((build / "tone3000-render-model").is_file())

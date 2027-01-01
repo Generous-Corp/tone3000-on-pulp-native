@@ -424,6 +424,32 @@ class Publication(CalibrationFixture, unittest.TestCase):
         (self.directory / self.record["a2_release_pair"][1]).unlink()
         self.assert_local_failure("inventory mismatch")
 
+    def test_consistently_pinned_alternative_pair_is_not_publishable(self):
+        self.args.a2_calibration_dir = self.directory
+        gate.verify_a2_pair(self.args, self.record, "0.0.4")  # reviewed M5 control
+        other = ["Mac9,6-25A100a-lite.json", "Mac9,6-25A100a-full.json"]
+        for path in self.directory.iterdir():
+            path.unlink()
+        self.record["a2_release_pair"] = other
+        self.prepare_evidence(inputs=calibration_targets(("Mac9,6", "25A100a", None)))
+        with self.assertRaisesRegex(ValueError, "inventory must be exactly"):
+            gate.verify_a2_pair(self.args, self.record, "0.0.4")
+        # Evidence is otherwise publishable when this synthetic target is reviewed.
+        with patch.dict(stage_a2_calibration.RELEASE_A2_PAIRS, {"0.0.4": tuple(other)}):
+            gate.verify_a2_pair(self.args, self.record, "0.0.4")
+        # Isolate the receipt reader from both subsequent publication guards.
+        with patch.object(gate, "require_release_pair", lambda *args: None), \
+                patch.object(gate, "RELEASE_A2_PAIRS", {"0.0.4": tuple(other)}):
+            with self.assertRaisesRegex(ValueError, "inventory must be exactly"):
+                gate.verify_a2_pair(self.args, self.record, "0.0.4")
+        # Independently exercise the publication-level guards beyond receipt parsing.
+        with patch.object(stage_a2_calibration, "require_release_pair", lambda *args: None):
+            with self.assertRaisesRegex(ValueError, "inventory must be exactly"):
+                gate.verify_a2_pair(self.args, self.record, "0.0.4")
+            with patch.object(gate, "require_release_pair", lambda *args: None):
+                with self.assertRaisesRegex(ValueError, "not the reviewed calibration pair"):
+                    gate.verify_a2_pair(self.args, self.record, "0.0.4")
+
     def test_stale_or_ineligible_pair_stops_before_github(self):
         lite, full = self.record["a2_release_pair"]
         for pair in (None, [lite], [full, full], [lite, "Mac17,7-26C63-full.json"],

@@ -349,6 +349,18 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 gate.read_installer(self.approval_path, pin, release_version="0.0.5")
 
+    def test_v005_live_installer_rejects_supported_alternative_pair(self):
+        self.select_successor()
+        pin = save(self.approval_path, self.approval)
+        gate.read_installer(self.approval_path, pin, release_version="0.0.5")
+        other = ["Mac9,6-25A100a-lite.json", "Mac9,6-25A100a-full.json"]
+        self.approval["a2_release_pair"] = other
+        pin = save(self.approval_path, self.approval)
+        with self.assertRaisesRegex(ValueError, "not the reviewed calibration pair"):
+            gate.read_installer(self.approval_path, pin, release_version="0.0.5")
+        with mock.patch.dict(stage_a2_calibration.RELEASE_A2_PAIRS, {"0.0.5": tuple(other)}):
+            self.assertEqual(gate.read_installer(self.approval_path, pin, release_version="0.0.5").a2_release_pair, other)
+
     def test_v005_requires_explicit_selection_and_checks_standalone_version(self):
         self.select_successor()
         manifest = self.inventory("Standalone", version="0.0.5")

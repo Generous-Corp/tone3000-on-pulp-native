@@ -442,6 +442,22 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
             self.check()
         self.assertFalse(self.args.stage.exists())
 
+    def test_read_a2_pins_rejects_consistently_pinned_other_target(self):
+        manifest, _ = self.enable_a2_calibration()
+        pins, _ = stage.read_a2_pins(self.args)
+        self.assertEqual(set(pins), set(stage_a2_calibration.RELEASE_A2_PAIRS["0.0.4"]))
+        data = json.loads(manifest.read_bytes())
+        for row in data["records"]:
+            row["filename"] = row["filename"].replace("Mac17,7-26C62", "Mac9,6-25A100a")
+        manifest.write_text(json.dumps(data))
+        self.args.a2_calibration_manifest_sha256 = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        with self.assertRaisesRegex(ValueError, "inventory must be exactly"):
+            stage.read_a2_pins(self.args)
+        with patch.dict(stage_a2_calibration.RELEASE_A2_PAIRS,
+                        {"0.0.4": tuple(row["filename"] for row in data["records"])}):
+            pins, _ = stage.read_a2_pins(self.args)
+            self.assertEqual(set(pins), {row["filename"] for row in data["records"]})
+
     def test_a2_manifest_requires_all_three_pins(self):
         manifest, _ = self.enable_a2_calibration()
         for field in ("a2_calibration_manifest", "a2_calibration_manifest_sha256",

@@ -727,20 +727,34 @@ class MeasuredTimingHeaderTest(unittest.TestCase):
                 self.repinned(_json(dict(_record("lite"), measured_at=timestamp)))
 
     def test_registry_id_changes_at_restart_but_stable_device_identity_is_required(self):
+        # An unlisted target reaches the cross-tier check independently of the
+        # per-record reviewed GPU identity policy.
+        manifest = json.loads(self.manifest)
+        records = {}
+        pins = {}
+        for entry in manifest["records"]:
+            record = json.loads(self.records[entry["filename"]])
+            record["machine"]["hardware_model"] = "Mac9,6"
+            entry["filename"] = entry["filename"].replace(MODEL, "Mac9,6")
+            raw = _json(record)
+            entry["sha256"] = pins[entry["filename"]] = hashlib.sha256(raw).hexdigest()
+            records[entry["filename"]] = raw
+        full = FULL.replace(MODEL, "Mac9,6")
+
         def compare(**changes):
-            record = json.loads(self.records[FULL])
+            changed_manifest = copy.deepcopy(manifest)
+            record = json.loads(records[full])
             record["gpu"].update(changes)
             raw = _json(record)
             digest = hashlib.sha256(raw).hexdigest()
-            manifest = json.loads(self.manifest)
-            manifest["records"][1]["sha256"] = digest
-            return self.generate(_json(manifest), {**self.pins, FULL: digest}, {**self.records, FULL: raw})
+            next(entry for entry in changed_manifest["records"] if entry["filename"] == full)["sha256"] = digest
+            return self.generate(_json(changed_manifest), {**pins, full: digest}, {**records, full: raw})
 
         # The original digest still covers the complete record including the registry ID.
-        self.assertNotEqual(compare(registry_id="456"), self.generate())
+        self.assertNotEqual(compare(registry_id="456"), self.generate(_json(manifest), pins, records))
         for changes in (dict(name="Other GPU"), dict(vendor_id=123),
                         dict(device_id=1, native_device_id=1)):
-            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "target GPU"):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "records disagree on the target GPU"):
                 compare(**changes)
         with self.assertRaisesRegex(ValueError, "native_authenticated"):
             compare(native_authenticated=False)
