@@ -934,6 +934,70 @@ original SHA-256. Reference the staged paths in lane order, then pin the
 replay manifest and receipt. The lane digests stay unchanged. A path change
 after pinning invalidates the manifest digest.
 
+Record the SHA-256 of the manifest and each original raw export independently.
+Use absolute physical paths and a new destination outside the original export.
+The current user must own both the source directory and the existing destination
+parent. The source must deny group and other writes. The destination parent
+must have mode `0700`. The tool checks these permissions on open descriptors.
+
+Keep both trees under exclusive operator control through staging and replay.
+macOS renames resolve names at the time of the call. The tool assumes other
+processes running as the same user cannot concurrently change these trees.
+It cannot guarantee protection against substitution by a same-user process.
+
+Keep diagnostics separate. The tool scans the source once and requires exactly
+26 regular, single-link files. These are `lane-evidence.json`,
+`callback-entry.jsonl`, and six files per lane from 0 through 3. Each lane
+has `lane-N-raw-a2.json`, `lane-N-callbacks.jsonl`, and input and output files
+in both WAV and f32le format. The manifest must list the lanes in order and
+reference the canonical filenames. The tool checks each original raw file
+and the manifest by descriptor, verifies the supplied digests and decodes
+the JSON strictly. For the other 21 files it checks inventory and identity
+only. Receipt replay verifies their contents.
+
+```sh
+python3 -B tools/release/stage_a2_raw_lanes.py \
+  --source "$QUAD_EXPORT" --destination "$STAGED_LANES" \
+  --manifest-sha256 "$QUAD_MANIFEST_SHA256" \
+  --raw-sha256 "$LANE_0_SHA256" "$LANE_1_SHA256" "$LANE_2_SHA256" "$LANE_3_SHA256"
+```
+
+Keep the printed digest and private `staging.json` report with the operator
+records. The report pairs the source and copy SHA-256 values after reading
+back all four copies. **Staging does not qualify a capture.** It makes no
+judgment about recorder completeness, callback validity or timing. Intake
+never accepts the report as evidence. The staged set must still pass receipt
+replay with the original lane evidence, independently pinned host schedule,
+dispatch trace, installer and fixture chain.
+
+The tool builds the entire set in a hidden directory on the destination
+volume, syncs and verifies it, then publishes it with one exclusive
+directory rename and syncs the parent. It reopens the published name relative
+to the destination parent and compares the device and inode with the retained
+transaction directory. A mismatch fails without printing a success digest.
+Use the set only after exit zero and a matching printed report digest.
+
+On failure before publication, cleanup uses retained directory descriptors
+to remove only entries created by this attempt whose identities still match.
+It removes the hidden directory only if its identity still matches and it is
+empty. Quarantine any remaining or unexpected output.
+
+If the tool creates a hidden `.stage-*` directory but cannot open it, it
+cannot verify the directory’s identity for cleanup. It leaves the directory
+in place, publishes nothing and exits nonzero with the fixed message
+`refused: invalid or unavailable quad staging evidence`. After the command
+exits, the operator may use `rmdir` on that specific directory only after
+confirming it belongs to this attempt and is empty. Leave any unidentified
+directory untouched.
+
+An interruption before the rename can also leave a hidden directory with
+partial copies. After the rename the complete set may be visible even if
+the parent sync or exit failed. Quarantine interrupted output and retry
+with a new destination.
+
+Keep `quad_evidence` pointed at the original manifest, reference the four
+copies in `raw_lanes` and run full receipt replay before qualification.
+
 Preflight checks the producer and its sibling fixture reader against their
 reviewed SHA-256 digests. Keep both in the same release tools directory.
 All retained files must be regular, single-link files. Use absolute physical
