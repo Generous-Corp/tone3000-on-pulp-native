@@ -199,6 +199,7 @@ class RecordContradictions(unittest.TestCase):
         body = bytearray(path.read_bytes())
         body[22:24] = struct.pack("<H", 2)
         body[24:28] = struct.pack("<I", 48000)
+        body[28:32] = struct.pack("<I", 48000 * 8)
         path.write_bytes(body)
         data["derived"][0]["sha256"] = tool.sha256(body)
         with self.assertRaisesRegex(ValueError, "rate, channels or frame count"):
@@ -208,6 +209,44 @@ class RecordContradictions(unittest.TestCase):
         data["derived"][0]["sha256"] = tool.sha256(path.read_bytes())
         with self.assertRaises(ValueError):
             self.check(data, rebuild=False)
+
+    def test_repinned_files_with_any_header_field_wrong_are_refused_without_a_rebuild(self):
+        path = self.dir / self.clean["derived"][0]["file"]
+        good = bytes(path.read_bytes())
+        edits = {
+            "riff magic": (0, b"RIFX"), "wave magic": (8, b"WAVX"), "fmt marker": (12, b"fmt\0"),
+            "data marker": (36, b"dat\0"), "riff size": (4, struct.pack("<I", 1)),
+            "fmt size": (16, struct.pack("<I", 18)), "format tag pcm": (20, struct.pack("<H", 1)),
+            "64-bit samples": (34, struct.pack("<H", 64)), "bits 16": (34, struct.pack("<H", 16)),
+            "block align": (32, struct.pack("<H", 4)), "byte rate": (28, struct.pack("<I", 1)),
+            "data size": (40, struct.pack("<I", 0)),
+        }
+        for name, (at, value) in edits.items():
+            body = bytearray(good)
+            body[at:at + len(value)] = value
+            path.write_bytes(bytes(body))
+            data = json.loads(json.dumps(self.clean))
+            data["derived"][0]["sha256"] = tool.sha256(bytes(body))
+            for rebuild in (False, True):
+                with self.subTest(edit=name, rebuild=rebuild):
+                    with self.assertRaises(ValueError):
+                        self.check(data, rebuild)
+        path.write_bytes(good)
+
+    def test_method_fields_need_their_exact_json_types(self):
+        for key, bad in (("version", True), ("version", 1.0), ("zero_crossings_each_side", 16.0),
+                         ("zero_crossings_each_side", True), ("kaiser_beta", "8.6"), ("name", ["x"])):
+            data = json.loads(json.dumps(self.clean))
+            data["method"][key] = bad
+            for rebuild in (False, True):
+                with self.subTest(key=key, value=repr(bad), rebuild=rebuild):
+                    with self.assertRaises(ValueError):
+                        self.check(data, rebuild)
+        # JSON writes true/16.0 exactly this way, so prove the text form is refused too.
+        text = self.record.read_text().replace('"version": 1', '"version": true')
+        self.record.write_text(text)
+        with self.assertRaises(ValueError):
+            tool.verify(self.record, self.dir, None, expected_sha256=self.pin)
 
     def test_source_that_differs_from_the_records_original_is_refused(self):
         other = self.dir / "other.wav"

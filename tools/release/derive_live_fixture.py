@@ -186,6 +186,15 @@ def build(source_path: Path, out_dir: Path, record_path: Path, *, expected_sha25
     return record
 
 
+def _same(value, expected):
+    """Equality that also requires the same JSON types: no True for 1, no 16.0 for 16."""
+    if type(value) is not type(expected):
+        return False
+    if isinstance(expected, dict):
+        return value.keys() == expected.keys() and all(_same(value[key], expected[key]) for key in expected)
+    return value == expected
+
+
 def _exact_int(value, label):
     if type(value) is not int or value < 0:
         raise FixtureError(f"{label} must be a whole number, not {value!r}")
@@ -211,7 +220,7 @@ def verify(record_path: Path, out_dir: Path, source_path: Path | None = None, *,
     Every rate, channel count and frame count in the record must be an exact integer, must be the
     one this chain defines, and must agree with the bytes of the file it describes."""
     record = json.loads(record_path.read_text())
-    if not isinstance(record, dict) or record.get("schema") != SCHEMA or record.get("method") != METHOD:
+    if not isinstance(record, dict) or record.get("schema") != SCHEMA or not _same(record.get("method"), METHOD):
         raise FixtureError("the record is not this tool's schema and method")
     original = record.get("original")
     _check_row(original, "the original", rate=SOURCE_RATE)
@@ -248,14 +257,22 @@ def verify(record_path: Path, out_dir: Path, source_path: Path | None = None, *,
 
 
 def _float_wav_shape(data: bytes):
-    """Return (rate, channels, frames) from a derived file's own header and data length."""
-    if len(data) < 44 or data[:4] != b"RIFF" or data[36:40] != b"data":
+    """Return (rate, channels, frames) after checking the whole 44-byte header this tool writes."""
+    if len(data) < 44:
         raise FixtureError("not a derived fixture file")
-    code, channels, rate = struct.unpack_from("<HHI", data, 20)
-    if code != 3 or channels != 2 or (len(data) - 44) % (4 * channels) \
-            or struct.unpack_from("<I", data, 40)[0] != len(data) - 44:
-        raise FixtureError("a derived fixture must be float32 stereo")
-    return rate, channels, (len(data) - 44) // (4 * channels)
+    if data[:4] != b"RIFF" or data[8:12] != b"WAVE" or data[12:16] != b"fmt " or data[36:40] != b"data":
+        raise FixtureError("not a derived fixture file: RIFF, WAVE, fmt and data markers are required")
+    riff_size, fmt_size, code, channels, rate, byte_rate, align, bits = struct.unpack_from("<IIHHIIHH", data, 4)[0:1] + \
+        struct.unpack_from("<IHHIIHH", data, 16)
+    if riff_size != len(data) - 8 or fmt_size != 16:
+        raise FixtureError("a derived fixture's RIFF size or format chunk size is wrong")
+    if code != 3 or channels != 2 or bits != 32:
+        raise FixtureError("a derived fixture must be 32-bit float stereo")
+    if align != channels * bits // 8 or byte_rate != rate * align:
+        raise FixtureError("a derived fixture's block alignment or byte rate is wrong")
+    if (len(data) - 44) % align or struct.unpack_from("<I", data, 40)[0] != len(data) - 44:
+        raise FixtureError("a derived fixture's data length is wrong")
+    return rate, channels, (len(data) - 44) // align
 
 
 def main(argv=None):
