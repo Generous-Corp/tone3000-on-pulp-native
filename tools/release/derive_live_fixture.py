@@ -73,9 +73,9 @@ def read_wav(data: bytes):
     if code == 0xFFFE and len(fmt) >= 26:
         code = struct.unpack_from("<H", fmt, 24)[0]
     if channels != 2:
-        raise FixtureError(f"the source must be stereo, not {channels} channel(s)")
+        raise FixtureError("the source must be stereo")
     if rate != SOURCE_RATE:
-        raise FixtureError(f"the source must be {SOURCE_RATE} Hz, not {rate} Hz")
+        raise FixtureError(f"the source must be {SOURCE_RATE} Hz")
     width = bits // 8
     if align != width * channels or bits % 8 or len(payload) % align:
         raise FixtureError("unsupported WAVE layout")
@@ -95,7 +95,7 @@ def read_wav(data: bytes):
         if not all(math.isfinite(v) for v in values):
             raise FixtureError("the source holds a non-finite sample")
     else:
-        raise FixtureError(f"unsupported sample format (code {code}, {bits} bits)")
+        raise FixtureError("unsupported sample format")
     return rate, 2, [[v * scale for v in values[c::2]] for c in range(2)]
 
 
@@ -167,7 +167,9 @@ def check_source(source: bytes, expected_sha256: str):
 
 
 def build(source_path: Path, out_dir: Path, record_path: Path, *, expected_sha256: str = PINNED_FIXTURE_SHA256):
-    source = source_path.read_bytes()
+    import live_a2_evidence as private
+
+    source = private.read_input(source_path, private.SOURCE_LIMIT, "original fixture")
     rate, _, channels = check_source(source, expected_sha256)
     record = {
         "schema": SCHEMA,
@@ -208,7 +210,7 @@ def _same(value, expected):
 
 def _exact_int(value, label):
     if type(value) is not int or value < 0:
-        raise FixtureError(f"{label} must be a whole number, not {value!r}")
+        raise FixtureError(f"{label} must be a whole number")
     return value
 
 
@@ -218,8 +220,7 @@ def _check_row(row, label, *, rate, channels=2):
     for key in ("sample_rate", "channels", "frames"):
         _exact_int(row.get(key), f"{label} {key}")
     if row["sample_rate"] != rate or row["channels"] != channels:
-        raise FixtureError(f"{label} must be {rate} Hz with {channels} channels, not "
-                           f"{row['sample_rate']} Hz with {row['channels']}")
+        raise FixtureError(f"{label} must be {rate} Hz with {channels} channels")
     if row["frames"] == 0:
         raise FixtureError(f"{label} has no frames")
 
@@ -230,8 +231,18 @@ def verify(record_path: Path, out_dir: Path, source_path: Path | None = None, *,
 
     Every rate, channel count and frame count in the record must be an exact integer, must be the
     one this chain defines, and must agree with the bytes of the file it describes."""
-    read = read_bytes if read_bytes is not None else Path.read_bytes
-    record = json.loads(read(record_path))
+    import live_a2_evidence as private
+
+    def read(path, limit, role):
+        if read_bytes is None:
+            return private.read_input(path, limit, role)
+        # Replay supplies buffers already read under the same limits.
+        data = read_bytes(path)
+        if len(data) > limit:
+            raise FixtureError(f"{role} is too large or changed while reading")
+        return data
+
+    record = json.loads(read(record_path, private.REPLAY_LIMIT, "fixture derivation"))
     if not isinstance(record, dict) or record.get("schema") != SCHEMA or not _same(record.get("method"), METHOD):
         raise FixtureError("the record is not this tool's schema and method")
     original = record.get("original")
@@ -253,7 +264,7 @@ def verify(record_path: Path, out_dir: Path, source_path: Path | None = None, *,
         path = out_dir / name
         if path.resolve().parent != out_dir.resolve() or not path.is_file():
             raise FixtureError(f"{name} must be a regular file inside the output directory")
-        data = read(path)  # The only read of this file: it is hashed, validated and compared from this buffer.
+        data = read(path, private.DERIVED_LIMIT, "derived fixture")
         payloads[row["file"]] = data
         if sha256(data) != row["sha256"]:
             raise FixtureError(f"{row['file']} does not match the record's SHA-256")
@@ -261,7 +272,7 @@ def verify(record_path: Path, out_dir: Path, source_path: Path | None = None, *,
         if (rate, channels, frames) != (row["sample_rate"], row["channels"], row["frames"]):
             raise FixtureError(f"{row['file']} does not match the record's rate, channels or frame count")
     if source_path is not None:
-        source = read(source_path)
+        source = read(source_path, private.SOURCE_LIMIT, "original fixture")
         rate, channels, samples = check_source(source, expected_sha256)
         if (sha256(source), rate, channels, len(samples[0])) != (
                 original["sha256"], original["sample_rate"], original["channels"], original["frames"]):
@@ -312,10 +323,12 @@ def main(argv=None):
             record = build(args.source, args.out_dir, args.record)
         else:
             record = verify(args.record, args.out_dir, args.source, rebuild=args.rebuild)
-    except (FixtureError, OSError, ValueError, KeyError, TypeError, struct.error) as error:
-        print(f"refused: {error}", file=sys.stderr)
+    except (OSError, ValueError, KeyError, TypeError, struct.error, RecursionError, OverflowError):
+        print("refused: invalid or unavailable fixture evidence", file=sys.stderr)
         return 2
-    print(json.dumps(record["derived"], indent=2))
+    # A record may contain extra private metadata. Print only verified fields.
+    print(json.dumps([{key: row[key] for key in ("file", "sha256", "sample_rate", "channels", "frames")}
+                      for row in record["derived"]], indent=2))
     return 0
 
 

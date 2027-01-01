@@ -151,8 +151,17 @@ class Publication(CalibrationFixture, unittest.TestCase):
                     check_nam(a2_tier="A2Lite")
                 self.assert_local_failure("^FAIL: " + message + "$")
 
+    def test_installer_receipt_limit_precedes_any_read(self):
+        oversized = self.receipt.read_bytes().ljust(4 * 1024 * 1024 + 1)
+        self.receipt.write_bytes(oversized)
+        self.pin = hashlib.sha256(oversized).hexdigest()
+        with patch.object(Path, "read_bytes", side_effect=AssertionError("unbounded receipt read")), \
+                patch("os.fdopen", side_effect=AssertionError("opened oversized receipt")):
+            self.assert_local_failure("^FAIL: installer receipt is too large or changed while reading$")
+
     def test_publication_sanitizes_nested_evidence_errors(self):
-        for error in (ValueError("invalid /private/model.nam"), OSError("private-model-canary.nam")):
+        for error in (ValueError("invalid /private/model.nam"), OSError("private-model-canary.nam"),
+                      ValueError("the original frames must be a whole number, not 'private-take-canary.wav'")):
             with self.subTest(error=type(error).__name__):
                 self.live.side_effect = error
                 self.assert_local_failure("^FAIL: invalid or unavailable live evidence$")

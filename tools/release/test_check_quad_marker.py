@@ -26,6 +26,28 @@ class QuadMarkerCheck(unittest.TestCase):
         self.assertEqual(self.run_on(b"\0" + MARKER + b"\0" + b"\0" + MARKER + b"\0"), 1)
         self.assertEqual(self.run_on(b"\0no marker here\0"), 1)
 
+    def test_missing_module_has_no_private_diagnostic(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as directory, redirect_stderr(StringIO()) as err:
+            self.assertEqual(check_quad_marker.main([str(Path(directory) / "private-canary")]), 2)
+            self.assertEqual(err.getvalue().strip(), "Standalone executable is too large or changed while reading")
+
+        with mock.patch.object(check_quad_marker.private, "read_input", side_effect=OSError("private-canary")), \
+                redirect_stderr(StringIO()) as err:
+            self.assertEqual(check_quad_marker.main(["private-canary"]), 2)
+            self.assertNotIn("private-canary", err.getvalue())
+
+    def test_oversized_module_is_refused_before_reading(self):
+        from unittest import mock
+        payload = b"\0" + MARKER + b"\0"
+        with mock.patch.object(check_quad_marker, "EXECUTABLE_LIMIT", len(payload) - 1), \
+                mock.patch("os.fdopen", side_effect=AssertionError("unexpected read")):
+            self.assertEqual(self.run_on(payload), 2)
+        with mock.patch.object(check_quad_marker, "EXECUTABLE_LIMIT", len(payload)):
+            self.assertEqual(self.run_on(payload), 0)
+
     def test_usage_is_refused(self):
         self.assertEqual(check_quad_marker.main([]), 2)
 

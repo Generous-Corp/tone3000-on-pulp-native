@@ -933,6 +933,15 @@ allows 2 MiB. Other JSON inputs allow 4 MiB each. PCM has the exact stereo
 window size, with 44 extra bytes for WAV headers. The original fixture allows
 4 MiB and each derived fixture allows 16 MiB.
 
+Four-instance Standalone intake checks steady time and Mach ticks independently.
+Outer callbacks may touch, as may adjacent lanes inside the same callback.
+Intervals must remain ordered and contained on both clocks. Raw diagnostics
+can report a lane with equal entry and exit ticks. Release intake refuses that
+lane because it has no measurable Mach duration. Record unsigned 64-bit
+timestamps and positive unsigned 32-bit Mach timebase components. Compute
+nanoseconds by integer division after multiplication and require the result
+to fit in an unsigned 64-bit integer.
+
 Receipt intake checks the producer source against its reviewed digest and
 replays the original observations. The SHA-256 of the exact regenerated
 `tone3000.live-a2-capture.v1` bytes must equal the independent capture pin.

@@ -16,11 +16,12 @@ if __name__ == "__main__":
 
 from a2_measured_timing import measured_header
 from a2_release_timing import release_pair
+import live_a2_evidence as private
 import verify_live_host_receipt as live_gate
 import validate_v004 as installer
 from stage_a2_calibration import (MAX_RECORD_BYTES, RELEASE_A2_PAIRS, checked_pins, open_directory,
                                   open_file, require_release_pair)
-from validate_v004 import (BUNDLES, HEX64, VERSION, _read_a2_calibration_receipt, require,
+from validate_v004 import (BUNDLES, HEX64, VERSION, _read_a2_calibration_receipt,
                            require_retail_aax, require_retail_bundle_inventory, unique_fields, verify_archive_pins)
 
 PAIR_ERROR = "missing or mismatched supported A2 Lite/Full pair in installer receipt"
@@ -49,6 +50,35 @@ CPU_CHECK_FORMATS = {".vst3": "VST3", ".clap": "CLAP", ".component": "AU"}
 CPU_CHECK_SETTINGS = {f"{tier}-{rate}-{frames}-{instances}" for tier in ("lite", "full")
                       for rate in (44100, 48000, 96000) for frames in (32, 64, 128) for instances in (1, 4)}
 MAX_JSON_NESTING = 128
+
+
+class PublicationError(ValueError):
+    """Publication checks use fixed messages and release-controlled labels only."""
+
+
+def require(condition, diagnostic):
+    if not condition:
+        raise PublicationError(diagnostic)
+
+
+def publication_error(error):
+    if isinstance(error, PublicationError):
+        return str(error)
+    if isinstance(error, ValueError):
+        # External calibration errors may include private paths, names or digests.
+        # Preserve just the reason, without copying any part of the supplied value.
+        for reason in ("A2 calibration receipt SHA-256 mismatch", "A2 timing manifest SHA-256 mismatch",
+                       "duplicate A2 calibration record", "manifest and pin digest mismatch",
+                       "no selectable timing window", "staged record hash mismatch",
+                       "A2 calibration receipt provenance", "held Pulp SDK version",
+                       "held Pulp SDK archive", "reviewed target GPU"):
+            if reason in str(error):
+                return reason
+        for version in installer.RELEASE_VERSIONS:
+            reason = f"expected an approved SDK pin for installer {version}"
+            if str(error).startswith(reason):
+                return reason
+    return live_gate.evidence_error(error)
 
 
 def github(path):
@@ -115,9 +145,9 @@ def verify_a2_pair(args, receipt, release_version):
         for name in pins:
             with open_file(directory, name) as (source, info):
                 require(info.st_nlink == 1 and 0 < info.st_size <= MAX_RECORD_BYTES,
-                        f"invalid A2 calibration record: {name}")
+                        "invalid A2 calibration record")
                 records[name] = source.read(info.st_size + 1)
-                require(len(records[name]) == info.st_size, f"A2 record changed while reading: {name}")
+                require(len(records[name]) == info.st_size, "A2 record changed while reading")
 
     inventory = {name.casefold(): (name, digest, len(records[name])) for name, digest in pins.items()}
     for path, fmt in BUNDLES.items():
@@ -170,7 +200,7 @@ def verify_live_cells(args):
 def verify(args):
     release_version = installer.expected_release_version(args)
     on_cpu = installer.a2_on_cpu_for_version(release_version)
-    data = args.receipt.read_bytes()
+    data = private.read_input(args.receipt, private.JSON_LIMIT, "installer receipt")
     require(hashlib.sha256(data).hexdigest() == args.receipt_sha256, "installer receipt SHA-256 mismatch")
     receipt = json.loads(data, object_pairs_hook=unique_fields)
     check_json_nesting(receipt)
@@ -238,7 +268,7 @@ def verify_cpu_report(args, receipt):
         count[run["key"]] += 1
         require(before is None or before["passed"] is False and before.get("repeatable") is True
                 and only_late(before["problems"]) and count[run["key"]] <= 3,
-                f"unexpected repeat in the A2 CPU sound report: {run['key']}")
+                "unexpected repeat in the A2 CPU sound report")
         last[run["key"]] = run
     require(set(last) == {f"{suffix[1:]}-{setting}" for suffix in CPU_CHECK_FORMATS for setting in CPU_CHECK_SETTINGS}
             and all(run["passed"] is True and run["problems"] == [] for run in last.values()),
@@ -367,9 +397,7 @@ def main(argv=None):
     except RecursionError:
         sys.exit("FAIL: JSON nesting exceeds the parser limit")
     except (live_gate.EVIDENCE_ERRORS + (subprocess.SubprocessError,)) as error:
-        # The fixed Lite/Full diagnostic contains a slash but never embeds input.
-        message = PAIR_ERROR if str(error) == PAIR_ERROR else live_gate.evidence_error(error)
-        sys.exit(f"FAIL: {message}")
+        sys.exit(f"FAIL: {publication_error(error)}")
     print(json.dumps(result, sort_keys=True))
 
 

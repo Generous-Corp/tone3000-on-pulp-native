@@ -303,6 +303,27 @@ class Replay(unittest.TestCase):
             if path.exists():
                 path.unlink()
 
+    def test_receipt_cli_never_echoes_nested_values(self):
+        canary = "private-take-canary.wav"
+        options = [part for key, val in self.item.items() for part in ("--" + key.replace("_", "-"), val)]
+        collection = self.write("collection", [self.item] * len(gate.CELLS))
+        for args in (options, ["--collection", collection["path"], "--collection-sha256", collection["sha256"]]):
+            with self.subTest(mode=args[0]), mock.patch.object(
+                    replay, "verify", side_effect=ValueError(canary)) as nested, \
+                    self.assertRaisesRegex(SystemExit, "^FAIL: invalid or unavailable live evidence$"):
+                self.sample.cli("--release-version", "0.0.5", "--a2-tier", "A2Lite",
+                                *self.sample.calibration_args(), *args)
+            nested.assert_called_once()
+
+    def test_nam_limit_precedes_the_read(self):
+        model = self.sample.a2_nam_path
+        with model.open("ab") as stream:
+            stream.truncate(gate.MAX_NAM_BYTES + 1)
+        with mock.patch.object(gate, "read_regular_file", side_effect=AssertionError("opened NAM")) as read:
+            with self.assertRaisesRegex(ValueError, "A2 NAM exceeds size limit"):
+                gate.read_a2_nam(model, gate.A2_MODEL_SHA256)
+        read.assert_not_called()
+
     def test_executes_only_already_checked_bytes(self):
         # The checked bytes deliberately differ from the importable source.
         checked = b"sentinel = 7102\n"

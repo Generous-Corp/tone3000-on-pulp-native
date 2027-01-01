@@ -140,12 +140,35 @@ EVIDENCE_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, Rec
                    OverflowError, ExpatError, plistlib.InvalidFileException, EOFError)
 
 
+# Only complete, known diagnostics can cross a CLI boundary. Even a printable
+# basename without separators can contain private evidence.
+LIVE_DIAGNOSTICS = {
+    "A2 calibration arguments require an explicit tier",
+    "A2 coverage requires an explicit realtime A2 claim and a verified tier",
+    "A2 tier requires calibration receipt, provider build and timing manifest",
+    "a2_capture SHA-256 must be non-empty text", "a2_capture must be non-empty text",
+    "cannot mix collection and single-cell options", "incomplete release matrix",
+    "expected a physical A2 NAM path", "expected a single-link regular file for A2 NAM",
+    "A2 NAM exceeds size limit", "installer receipt is too large or changed while reading",
+    "the original frames must be a whole number",
+    "quad outer Mach intervals overlap", "quad lane Mach intervals overlap",
+    "invalid Mach timebase components", "Mach timebase conversion exceeds uint64",
+    "quad lanes overlapped inside one outer callback",
+    "GPU delivery violates per-callback pacing or one continuous resampler phase",
+    *(f"expected installer receipt for TONE3000 {version}" for version in installer.RELEASE_VERSIONS),
+    *(f"expected a physical raw lane {i} path" for i in range(4)),
+    *(f"SHA-256 mismatch for raw lane {i}" for i in range(4)),
+}
+
+
 def evidence_error(error):
-    """Keep paths and operating system diagnostics out of both release CLIs."""
+    """Return only fixed role labels, never arbitrary exception text."""
     if isinstance(error, ValueError):
         message = str(error)
-        if message.isprintable() and "/" not in message and "\\" not in message:
+        if message in LIVE_DIAGNOSTICS:
             return message
+        if message.startswith("SHA-256 mismatch for "):
+            return "live evidence SHA-256 mismatch"
     return "invalid or unavailable live evidence"
 
 

@@ -51,3 +51,11 @@ def bounded(path, limit, role, *, reader=read_regular_file, absolute=True):
         return reader(path, entry)
     except (OSError, ValueError):
         raise ValueError(f"cannot read stable {role} bytes") from None
+
+
+def read_input(path, limit, role):
+    """CLI inputs can be relative. The descriptor reader checks stat, limit and exact length."""
+    try:
+        return bounded(path, limit, role, absolute=False)
+    except ValueError:
+        raise ValueError(f"{role} is too large or changed while reading") from None

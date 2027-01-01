@@ -236,6 +236,7 @@ class QuadReplay(unittest.TestCase):
                              quad_evidence=self.save('lane-evidence', self.quad))
         capture = producer.produce(*case, replay.TOOLS, quad=self.quad, quad_root=self.root,
                                    fixture_source=self.source, expected_source_sha=self.source_pin)
+        self.capture = json.loads(capture)
         self.item = dict(a2_capture_sha256=sha(capture))
         self.repin()
 
@@ -262,6 +263,120 @@ class QuadReplay(unittest.TestCase):
     def repin_quad(self):
         self.manifest['quad_evidence'] = self.save('lane-evidence', self.quad)
         self.repin()
+
+    def repin_clocks(self, *, numer=1, denom=1, entry=None, exit=None):
+        self.quad = make_quad(self.root, self.case, self.source_pin)
+        self.quad['clock'].update(mach_timebase_numer=numer, mach_timebase_denom=denom)
+
+        def edit(owner, key, change):
+            path = self.root / owner[key + '_file']
+            rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+            change(rows)
+            data = b''.join(raw_bytes(row) + b'\n' for row in rows)
+            path.write_bytes(data)
+            owner[key + '_sha256'] = sha(data)
+
+        def outer(rows):
+            if entry is not None:
+                rows[-1]['observed_entry_mach_ticks'] = entry
+            if exit is not None:
+                rows[-1]['outer_exit_mach_ticks'] = exit
+
+        def convert(rows):
+            for row in rows:
+                for key in ('start_mach', 'end_mach'):
+                    row[key + '_ns'] = row[key + '_ticks'] * numer // denom
+
+        edit(self.quad, 'callback_entry', outer)
+        if numer != denom:
+            for lane in self.quad['lanes']:
+                edit(lane, 'callbacks', convert)
+        self.repin_quad()
+
+    def test_mach_numeric_limits(self):
+        maximum = (1 << 64) - 1
+        end = self.raws[-1]['callbacks'][-1]
+        original = end['end_mach_ticks']
+        for delta in (0, 1):
+            for field in ('exit', 'lane', 'timebase', 'numer', 'denom', 'converted', 'outer conversion'):
+                with self.subTest(field=field, delta=delta):
+                    end['end_mach_ticks'] = original
+                    # 3/2 maps these two consecutive ticks to UINT64_MAX and UINT64_MAX+1.
+                    if field in ('exit', 'lane', 'converted', 'outer conversion'):
+                        convert = field in ('converted', 'outer conversion')
+                        tick = (maximum * 2 // 3 if convert else maximum) + delta
+                        if field in ('lane', 'converted'):
+                            end['end_mach_ticks'] = tick
+                        # A 1/2 ratio isolates tick overflow from conversion overflow.
+                        self.repin_clocks(numer=3 if convert else 1, denom=2, exit=tick)
+                    else:
+                        bound = (1 << 32) - 1
+                        self.repin_clocks(numer=bound + (delta if field != 'denom' else 0),
+                                          denom=bound + (delta if field != 'numer' else 0))
+                    if delta:
+                        with self.assertRaisesRegex(ValueError, 'mach|Mach'):
+                            self.check()
+                    else:
+                        self.check()
+
+    def test_mach_containment_and_duration(self):
+        first = self.raws[0]['callbacks'][-1]
+        last = self.raws[-1]['callbacks'][-1]
+        start, end = first['start_mach_ticks'], last['end_mach_ticks']
+        self.repin_clocks(entry=start, exit=end)
+        self.check()
+        for lower, upper in ((start + 1, end), (start, end - 1)):
+            self.repin_clocks(entry=lower, exit=upper)
+            with self.assertRaisesRegex(ValueError, 'same outer window'):
+                self.check()
+        last['end_mach_ticks'] = last['start_mach_ticks']
+        self.repin_clocks()
+        with self.assertRaisesRegex(ValueError, 'same-cycle lane clock'):
+            self.check()
+
+    def test_steady_lane_boundary(self):
+        # Update both independent dispatch inputs and the raw + quad clocks.
+        # The Mach intervals remain legal even in the steady-overlap case.
+        _, _, raws, schedule, source, _, _ = self.case
+        row = raws[1]['callbacks'][17]
+        previous = raws[0]['callbacks'][17]['monotonic_end_ns']
+        for delta in (0, -1):
+            row['monotonic_start_ns'] = previous + delta
+            for trace in (source, schedule):
+                trace['cycles'][17]['members'][1]['observed_start_ns'] = previous + delta
+            ref = self.save('source', source)
+            schedule['source_artifact_sha256'] = ref['sha256']
+            self.manifest.update(source_trace=ref, schedule=self.save('schedule', schedule))
+            self.repin_clocks()
+            trace = self.capture['lanes'][1]['callbacks'][17]
+            trace.update(actual_start_ns=previous + delta,
+                         start_delay_ns=previous + delta - trace['scheduled_start_ns'],
+                         execution_ns=row['monotonic_end_ns'] - previous - delta)
+            self.item['a2_capture_sha256'] = sha(raw_bytes(self.capture) + b'\n')
+            if delta == 0:
+                self.check()
+            else:
+                with self.assertRaisesRegex(ValueError, 'quad lanes overlapped'):
+                    self.check()
+
+    def test_phase_upper_bound_survives_callbacks(self):
+        # 0,1 + 255 * (1,0) never returns to the first pair's phase.
+        rows = self.raws[2]['callbacks']
+        for i in range(2, len(rows), 2):
+            rows[i]['after']['gpu_blocks'] += 1
+            rows[i + 1]['before']['gpu_blocks'] += 1
+        self.repin_clocks()
+        with self.assertRaisesRegex(ValueError, 'continuous resampler phase'):
+            self.check()
+
+    def test_phase_lower_bound_survives_callbacks(self):
+        # 1,0,0,1 + 254 * (0,1) requires forgetting the earlier lower bound.
+        rows = self.raws[1]['callbacks']
+        rows[0]['after']['gpu_blocks'] += 1
+        rows[1]['before']['gpu_blocks'] += 1
+        self.repin_clocks()
+        with self.assertRaisesRegex(ValueError, 'continuous resampler phase'):
+            self.check()
 
     def test_outer_mach_boundary(self):
         path = self.root / self.quad['callback_entry_file']

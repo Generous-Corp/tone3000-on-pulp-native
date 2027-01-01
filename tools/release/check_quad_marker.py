@@ -3,7 +3,10 @@
 import sys
 from pathlib import Path
 
+import live_a2_evidence as private
 import live_host_preflight
+
+EXECUTABLE_LIMIT = 512 * private.MIB
 
 
 def main(argv=None):
@@ -11,7 +14,11 @@ def main(argv=None):
     if len(args) != 1:
         print("usage: check_quad_marker.py <standalone executable>", file=sys.stderr)
         return 2
-    module = Path(args[0]).read_bytes()
+    try:
+        module = private.read_input(Path(args[0]), EXECUTABLE_LIMIT, "Standalone executable")
+    except (OSError, ValueError, OverflowError):
+        print("Standalone executable is too large or changed while reading", file=sys.stderr)
+        return 2
     if not live_host_preflight.has_quad_lanes_marker(module):
         print("the executable does not carry exactly one NUL-delimited quad-lanes marker", file=sys.stderr)
         return 1

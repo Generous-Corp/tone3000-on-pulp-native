@@ -41,6 +41,8 @@ MODEL_IDS = {
     "A2Full": "tone3000-a2-full-1-bfe83dd1e3054eedc1ac98c388735ddb379ce1ba70ce2359785d4b965aa73949",
 }
 INT64_MAX = (1 << 63) - 1
+UINT64_MAX = (1 << 64) - 1
+UINT32_MAX = (1 << 32) - 1
 # The stamped bridge reserves sequence values from 2^63 onward. Its delivery
 # count is uint64, but a qualifying active window cannot cross that boundary.
 # GpuNam reads the SDK transport's callback-side selected-output counter.
@@ -96,6 +98,11 @@ def same_typed(left: object, right: object) -> bool:
 
 def number(value: object, label: str, minimum: int = 0) -> int:
     require(type(value) is int and value >= minimum, f"invalid {label}")
+    return value
+
+
+def timestamp(value: object, label: str, minimum: int = 0) -> int:
+    require(type(value) is int and minimum <= value <= UINT64_MAX, f"invalid {label}")
     return value
 
 
@@ -203,7 +210,7 @@ def validate_schedule(schedule: dict, source: dict, cell: dict, observed: dict, 
                        ("block_size", cell["block_size"]), ("callback_count", count)):
         require(type(schedule[key]) is type(value) and schedule[key] == value,
                 f"host schedule {key} mismatch")
-    epoch = number(schedule["monotonic_epoch_ns"], "schedule epoch")
+    epoch = timestamp(schedule["monotonic_epoch_ns"], "schedule epoch")
     cycles = schedule["cycles"]
     require(type(cycles) is list and len(cycles) == count and
             len({item["cycle_id"] for item in cycles}) == count, "missing/repeated host cycles")
@@ -212,7 +219,7 @@ def validate_schedule(schedule: dict, source: dict, cell: dict, observed: dict, 
         planned = epoch + index * cell["block_size"] * 1_000_000_000 // cell["sample_rate"]
         require(number(cycle["index"], "cycle index") == index and
                 type(cycle["cycle_id"]) is str and bool(cycle["cycle_id"]) and
-                number(cycle["planned_start_ns"], "planned start") == planned,
+                timestamp(cycle["planned_start_ns"], "planned start") == planned,
                 "host planned cycle sequence mismatch")
         require(type(cycle["members"]) is list and len(cycle["members"]) == cell["instance_count"],
                 "host cycle lane membership mismatch")
@@ -251,8 +258,8 @@ def validate_raw(raws: list[dict], cell: dict, observed: dict, lanes: list[dict]
                 number(raw["target_count"], "target count", 1) == count == (588 if rate == 44100 else 512) and
                 type(raw["callbacks"]) is list and len(raw["callbacks"]) == count,
                 "raw processor window shape incomplete")
-        require(number(raw["earliest_ns"], "capture arm time", 1) <=
-                number(raw["callbacks"][0]["monotonic_start_ns"], "first callback entry", 1),
+        require(timestamp(raw["earliest_ns"], "capture arm time", 1) <=
+                timestamp(raw["callbacks"][0]["monotonic_start_ns"], "first callback entry", 1),
                 "capture was armed after its first callback")
         before_first = None
         previous_after = None
@@ -285,12 +292,12 @@ def validate_raw(raws: list[dict], cell: dict, observed: dict, lanes: list[dict]
             if cell["format"] in ("Standalone", "CLAP", "AAX"):
                 require(row["host_time_valid"] is False and row["host_time_ns"] == 0,
                         "format cannot claim host time")
-            start, end = number(row["monotonic_start_ns"], "actual start", 1), number(
+            start, end = timestamp(row["monotonic_start_ns"], "actual start", 1), timestamp(
                 row["monotonic_end_ns"], "actual end", 1)
             require(end > start, "raw callback has no execution duration")
-            outer = number(row["outer_cycle_ns"], "outer observed entry")
-            start_ticks = number(row["start_mach_ticks"], "lane start mach ticks")
-            end_ticks = number(row["end_mach_ticks"], "lane end mach ticks")
+            outer = timestamp(row["outer_cycle_ns"], "outer observed entry")
+            start_ticks = timestamp(row["start_mach_ticks"], "lane start mach ticks")
+            end_ticks = timestamp(row["end_mach_ticks"], "lane end mach ticks")
             if cell["format"] == "Standalone" and cell["instance_count"] == 4:
                 require(0 < outer <= start and 0 < start_ticks < end_ticks,
                         "quad callback lacks same-cycle lane clock observations")
@@ -381,7 +388,7 @@ def quad_jsonl(root: Path, name: object, digest: object, count: int,
     return rows
 
 
-FIXTURE_TOOL_SHA256 = "26af3840852a97020f45f3a6da399afb0a4c73824f7d0ea5c77fb6b821a9334e"
+FIXTURE_TOOL_SHA256 = "75cdc53199773b74ef121d2b90f2379c47bcc86216429899b5ccd228f1dbdb0b"
 
 
 def fixture_tool():
@@ -466,18 +473,19 @@ def validate_quad(quad: dict | None, root: Path | None, raws: list[dict], audio:
     require(quad.get("complete") is True and quad.get("recorder_valid") is True and
             quad.get("windows_aligned") is True and quad.get("incomplete_reasons") == [],
             "quad exporter did not complete one valid window")
-    first = number(quad.get("first_cycle_ns"), "first quad cycle", 1)
-    last = number(quad.get("last_cycle_ns"), "last quad cycle", first)
+    first = timestamp(quad.get("first_cycle_ns"), "first quad cycle", 1)
+    last = timestamp(quad.get("last_cycle_ns"), "last quad cycle", first)
     window_id = f"w-{observed['process_id']}-{rate}-{first}-{last}"
     require(quad.get("window_id") == window_id, "quad window ID mismatch")
     clock = quad.get("clock")
     require(type(clock) is dict, "quad clock description missing")
     numer = number(clock.get("mach_timebase_numer"), "mach timebase numerator", 1)
     denom = number(clock.get("mach_timebase_denom"), "mach timebase denominator", 1)
+    require(numer <= UINT32_MAX and denom <= UINT32_MAX, "invalid Mach timebase components")
     entries = quad_jsonl(root, quad.get("callback_entry_file"),
                          quad.get("callback_entry_sha256"), count, buffers)
-    require(number(entries[0].get("observed_entry_steady_ns"), "first outer entry", 1) == first and
-            number(entries[-1].get("observed_entry_steady_ns"), "last outer entry", 1) == last,
+    require(timestamp(entries[0].get("observed_entry_steady_ns"), "first outer entry", 1) == first and
+            timestamp(entries[-1].get("observed_entry_steady_ns"), "last outer entry", 1) == last,
             "quad outer endpoints differ from window ID")
     require(type(quad.get("lanes")) is list and len(quad["lanes"]) == 4 and
             all(type(lane) is dict for lane in quad["lanes"]) and
@@ -497,9 +505,9 @@ def validate_quad(quad: dict | None, root: Path | None, raws: list[dict], audio:
             Path(audio["mix_path"]) == root / heard_file,
             "quad heard lane is not the rendered output")
     for i, entry in enumerate(entries):
-        outer = number(entry.get("observed_entry_steady_ns"), "outer entry", 1)
-        exit_ns = number(entry.get("outer_exit_steady_ns"), "outer exit", outer + 1)
-        planned = number(cycles[i]["planned_start_ns"], "planned outer start", 1)
+        outer = timestamp(entry.get("observed_entry_steady_ns"), "outer entry", 1)
+        exit_ns = timestamp(entry.get("outer_exit_steady_ns"), "outer exit", outer + 1)
+        planned = timestamp(cycles[i]["planned_start_ns"], "planned outer start", 1)
         require(number(entry.get("index"), "outer index") == i and
                 number(entry.get("heard_lane_index"), "outer heard lane") == 0 and
                 number(entry.get("cycle_ns"), "outer cycle", 1) == outer and
@@ -508,8 +516,10 @@ def validate_quad(quad: dict | None, root: Path | None, raws: list[dict], audio:
                 entry.get("host_time_valid") is False and
                 number(entry.get("host_time_ns"), "outer raw host time") == 0,
                 "quad outer row identity/clock mismatch")
-        entry_ticks = number(entry.get("observed_entry_mach_ticks"), "outer mach entry", 1)
-        number(entry.get("outer_exit_mach_ticks"), "outer mach exit", entry_ticks + 1)
+        entry_ticks = timestamp(entry.get("observed_entry_mach_ticks"), "outer mach entry", 1)
+        exit_ticks = timestamp(entry.get("outer_exit_mach_ticks"), "outer mach exit", entry_ticks + 1)
+        # Positive ratio and interval containment bound all earlier converted ticks too.
+        require(exit_ticks * numer // denom <= UINT64_MAX, "Mach timebase conversion exceeds uint64")
         require(i == 0 or entry_ticks >= entries[i - 1]["outer_exit_mach_ticks"],
                 "quad outer Mach intervals overlap")
         require(outer >= planned and (exit_ns - planned) * rate <= block * 1_000_000_000 and
@@ -517,7 +527,7 @@ def validate_quad(quad: dict | None, root: Path | None, raws: list[dict], audio:
                 "quad outer callback missed budget or overlapped another cycle")
     for index, (lane, raw) in enumerate(zip(quad["lanes"], raws, strict=True)):
         require(type(lane) is dict, "quad lane is not an object")
-        require(number(raw["earliest_ns"], "quad arm time", 1) <= first,
+        require(timestamp(raw["earliest_ns"], "quad arm time", 1) <= first,
                 "quad capture was armed after the shared outer gate")
         for field, expected in (("index", index), ("process_id", observed["process_id"]),
                                 ("processor_id", raw["instance_id"]), ("window_id", window_id),
@@ -569,8 +579,8 @@ def validate_quad(quad: dict | None, root: Path | None, raws: list[dict], audio:
                     number(line.get("cycle_ns"), "quad row cycle", 1) == row["outer_cycle_ns"] == outer and
                     number(line.get("start_ns"), "quad lane start", 1) == row["monotonic_start_ns"] and
                     number(line.get("end_ns"), "quad lane end", 1) == row["monotonic_end_ns"] and
-                    number(line.get("start_mach_ticks"), "quad lane mach start", 1) == row["start_mach_ticks"] and
-                    number(line.get("end_mach_ticks"), "quad lane mach end", 1) == row["end_mach_ticks"] and
+                    timestamp(line.get("start_mach_ticks"), "quad lane mach start", 1) == row["start_mach_ticks"] and
+                    timestamp(line.get("end_mach_ticks"), "quad lane mach end", 1) == row["end_mach_ticks"] and
                     number(line.get("since_cycle_entry_ns"), "quad lane offset") ==
                     row["monotonic_start_ns"] - outer and
                     number(line.get("rig_generation"), "quad rig", 1) == raw["rig_generation"] and
@@ -589,9 +599,9 @@ def validate_quad(quad: dict | None, root: Path | None, raws: list[dict], audio:
                     entry["observed_entry_mach_ticks"] <= row["start_mach_ticks"] and
                     entry["outer_exit_mach_ticks"] >= row["end_mach_ticks"],
                     "quad lane callback does not match the same outer window")
-            require(number(line.get("start_mach_ns"), "quad converted start") ==
+            require(timestamp(line.get("start_mach_ns"), "quad converted Mach start") ==
                     row["start_mach_ticks"] * numer // denom and
-                    number(line.get("end_mach_ns"), "quad converted end") ==
+                    timestamp(line.get("end_mach_ns"), "quad converted Mach end") ==
                     row["end_mach_ticks"] * numer // denom,
                     "quad mach timebase conversion mismatch")
             if index:
