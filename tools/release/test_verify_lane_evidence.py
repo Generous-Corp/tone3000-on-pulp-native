@@ -26,7 +26,8 @@ def build(directory, heard=2, callbacks=4):
     (directory / "callback-entry.jsonl").write_text(rows)
     manifest = {"schema": tool.SCHEMA, "window_id": window, "heard_lane_index": heard, "launch_heard_lane_index": heard, "observed_heard_lane_mask": 1 << heard,
                 "heard_lane_fixed": True,
-                "callback_count": callbacks, "sample_rate": 48000, "callback_entry_file": "callback-entry.jsonl",
+                "callback_count": callbacks, "sample_rate": 48000,
+                "first_outer_index": 0, "last_outer_index": callbacks - 1, "callback_entry_file": "callback-entry.jsonl",
                 "callback_entry_sha256": sha(rows.encode()), "lanes": []}
     for lane in range(4):
         entry = {"index": lane, "processor_id": lane + 1, "window_id": window}
@@ -37,7 +38,7 @@ def build(directory, heard=2, callbacks=4):
             entry.update({f"{direction}_wav_file": f"lane-{lane}-{direction}.wav", f"{direction}_wav_sha256": sha(wav_of(pcm)),
                           f"{direction}_f32le_file": f"lane-{lane}-{direction}.f32le", f"{direction}_f32le_sha256": sha(pcm),
                           f"{direction}_f32le_frames": 4, f"{direction}_f32le_channels": 2})
-        text = f"{{\"lane\":{lane}}}\n"
+        text = "".join(json.dumps({"lane": lane, "outer_index": j}) + "\n" for j in range(callbacks))
         (directory / f"lane-{lane}-callbacks.jsonl").write_text(text)
         entry.update({"callbacks_file": f"lane-{lane}-callbacks.jsonl", "callbacks_sha256": sha(text.encode())})
         manifest["lanes"].append(entry)
@@ -153,6 +154,62 @@ class LaneEvidence(unittest.TestCase):
             with self.assertRaises(tool.EvidenceError):
                 tool.check_manifest(self.dir, 2)
         self.assertEqual(len(reads), 1)
+
+    def test_swapped_output_files_cannot_make_another_lane_the_heard_one(self):
+        data = json.loads(json.dumps(self.manifest))
+        a, b = data["lanes"][0], data["lanes"][2]
+        for key in ("output_wav_file", "output_wav_sha256", "output_f32le_file", "output_f32le_sha256"):
+            a[key], b[key] = b[key], a[key]
+        point(data, 0)  # lane 0's references now name lane 2's output, and the pin follows them
+        data.update(heard_lane_index=0, launch_heard_lane_index=0, observed_heard_lane_mask=1)
+        write(self.dir, data)
+        with self.assertRaisesRegex(tool.EvidenceError, "must be lane-0-output"):
+            tool.check_manifest(self.dir, 0)
+        data = json.loads(json.dumps(self.manifest))
+        data["heard_output_f32le_file"] = "lane-0-output.f32le"  # the pin names another lane's file
+        write(self.dir, data)
+        with self.assertRaises(tool.EvidenceError):
+            tool.check_manifest(self.dir)
+        data = json.loads(json.dumps(self.manifest))
+        data["lanes"][1]["callbacks_file"] = "lane-2-callbacks.jsonl"
+        write(self.dir, data)
+        with self.assertRaises(tool.EvidenceError):
+            tool.check_manifest(self.dir)
+
+    def test_repeated_gapped_or_reordered_outer_indices_are_refused_in_every_file(self):
+        def repin_entry(rows):
+            text = "".join(json.dumps(row) + "\n" for row in rows)
+            (self.dir / "callback-entry.jsonl").write_text(text)
+            write(self.dir, dict(self.manifest, callback_entry_sha256=sha(text.encode())))
+
+        good = [{"index": j, "heard_lane_index": 2} for j in range(4)]
+        for name, rows in (("all zero", [{"index": 0, "heard_lane_index": 2}] * 4),
+                           ("gap", [dict(good[0]), dict(good[1]), dict(good[3]), dict(good[3])]),
+                           ("reordered", [good[1], good[0], good[2], good[3]]),
+                           ("extra", good + [{"index": 4, "heard_lane_index": 2}]), ("short", good[:3])):
+            repin_entry(rows)
+            with self.subTest(file="entry", case=name), self.assertRaises(tool.EvidenceError):
+                tool.check_manifest(self.dir)
+        repin_entry(good)
+        tool.check_manifest(self.dir)
+        for name, order in (("repeat", [0, 0, 0, 0]), ("reordered", [1, 0, 2, 3]), ("gap", [0, 1, 3, 3])):
+            data = json.loads(json.dumps(self.manifest))
+            text = "".join(json.dumps({"lane": 1, "outer_index": j}) + "\n" for j in order)
+            (self.dir / "lane-1-callbacks.jsonl").write_text(text)
+            data["lanes"][1]["callbacks_sha256"] = sha(text.encode())
+            write(self.dir, data)
+            with self.subTest(file="lane callbacks", case=name), self.assertRaises(tool.EvidenceError):
+                tool.check_manifest(self.dir)
+        text = "".join(json.dumps({"lane": 3, "outer_index": j}) + "\n" for j in range(4))
+        (self.dir / "lane-1-callbacks.jsonl").write_text(text)  # rows that name another lane
+        data = json.loads(json.dumps(self.manifest))
+        data["lanes"][1]["callbacks_sha256"] = sha(text.encode())
+        write(self.dir, data)
+        with self.assertRaises(tool.EvidenceError):
+            tool.check_manifest(self.dir)
+        write(self.dir, dict(self.manifest, last_outer_index=9))
+        with self.assertRaises(tool.EvidenceError):
+            tool.check_manifest(self.dir)
 
     def test_tampered_payload_wav_or_digest_is_refused(self):
         (self.dir / "lane-1-output.f32le").write_bytes(b"\0" * 32)

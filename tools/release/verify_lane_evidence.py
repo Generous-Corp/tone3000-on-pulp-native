@@ -45,6 +45,20 @@ def _wav_shape(wav: bytes, label: str):
         raise EvidenceError(f"{label}: {error}") from error
 
 
+def _consecutive(data: bytes, key, first, count, label, *, lane=None, heard=None):
+    """One row per outer callback: first, first + 1, ... with no repeat, gap or extra, from this one buffer."""
+    rows = [json.loads(line) for line in data.decode().splitlines() if line]
+    if len(rows) != count:
+        raise EvidenceError(f"{label} rows are missing or extra")
+    for offset, row in enumerate(rows):
+        if not isinstance(row, dict) or _uint(row.get(key), f"{label} {key}") != first + offset:
+            raise EvidenceError(f"{label} outer indices must run {first}..{first + count - 1} once each, in order")
+        if lane is not None and _uint(row.get("lane"), f"{label} lane") != lane:
+            raise EvidenceError(f"{label} row names another lane")
+        if heard is not None and _uint(row.get("heard_lane_index"), f"{label} heard_lane_index") != heard:
+            raise EvidenceError("a callback entry row names another heard lane")
+
+
 def check_manifest(directory: Path, expected_heard_lane=None):
     directory = Path(directory)
     manifest = json.loads(_read(directory / "lane-evidence.json"))
@@ -55,6 +69,9 @@ def check_manifest(directory: Path, expected_heard_lane=None):
     mask = _uint(manifest.get("observed_heard_lane_mask"), "observed_heard_lane_mask")
     rate = _uint(manifest.get("sample_rate"), "sample_rate", minimum=1)
     count = _uint(manifest.get("callback_count"), "callback_count", minimum=1)
+    first_outer = _uint(manifest.get("first_outer_index"), "first_outer_index")
+    if _uint(manifest.get("last_outer_index"), "last_outer_index") != first_outer + count - 1:
+        raise EvidenceError("first and last outer index do not span exactly the callback count")
     if heard >= LANES:
         raise EvidenceError("heard_lane_index is not one of the four lanes")
     if launch != heard or mask != 1 << heard:
@@ -75,6 +92,13 @@ def check_manifest(directory: Path, expected_heard_lane=None):
         ids.add(_uint(lane.get("processor_id"), f"lane {index} processor_id", minimum=1))
         if lane.get("window_id") != manifest.get("window_id"):
             raise EvidenceError(f"lane {index} names another window")
+        # Canonical, lane-specific names: a file of another lane cannot stand in, even with its digest repinned.
+        for key, name in ((f"{d}_{kind}_file", f"lane-{index}-{d}.{kind}") for d in ("input", "output")
+                          for kind in ("wav", "f32le")):
+            if lane.get(key) != name:
+                raise EvidenceError(f"lane {index} {key} must be {name}")
+        if lane.get("callbacks_file") != f"lane-{index}-callbacks.jsonl":
+            raise EvidenceError(f"lane {index} callbacks_file must be lane-{index}-callbacks.jsonl")
         for direction in ("input", "output"):
             wav = _read(directory / lane[f"{direction}_wav_file"])
             pcm = _read(directory / lane[f"{direction}_f32le_file"])
@@ -94,23 +118,20 @@ def check_manifest(directory: Path, expected_heard_lane=None):
         callbacks = _read(directory / lane["callbacks_file"])
         if _digest(callbacks) != lane["callbacks_sha256"]:
             raise EvidenceError(f"lane {index} callbacks file does not match its digest")
+        _consecutive(callbacks, "outer_index", first_outer, count, f"lane {index} callbacks", lane=index)
     if len(ids) != LANES:
         raise EvidenceError("processor ids must be distinct")
     # The lane whose output is pinned as the window's rendered output is the heard lane, and the files agree.
     pinned = lanes[heard]
-    if manifest.get("heard_output_f32le_file") != pinned["output_f32le_file"] or \
+    if manifest.get("heard_output_f32le_file") != f"lane-{heard}-output.f32le" or \
+            manifest.get("heard_output_f32le_file") != pinned["output_f32le_file"] or \
             manifest.get("heard_output_f32le_sha256") != pinned["output_f32le_sha256"] or \
             _digest(pinned_pcm[heard]) != manifest["heard_output_f32le_sha256"]:
         raise EvidenceError("the pinned rendered output is not the heard lane's output")
     entry = _read(directory / manifest["callback_entry_file"])
     if _digest(entry) != manifest["callback_entry_sha256"]:
         raise EvidenceError("the callback entry file does not match its digest")
-    rows = [json.loads(line) for line in entry.decode().splitlines() if line]
-    if len(rows) != count:
-        raise EvidenceError("callback entry rows are missing")
-    for row in rows:
-        if not isinstance(row, dict) or _uint(row.get("heard_lane_index"), "entry row heard_lane_index") != heard:
-            raise EvidenceError("a callback entry row names another heard lane")
+    _consecutive(entry, "index", first_outer, count, "callback entry", heard=heard)
     return manifest
 
 

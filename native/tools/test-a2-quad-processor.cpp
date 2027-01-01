@@ -742,7 +742,23 @@ void checkMissedCallbackPath() {
   auto view = destination.view();
   host->process(view, std::as_const(source).view());
   check(quad.captureFinished(), "an unprocessable callback during recording must end the capture");
+  // The next callbacks must not let any armed lane window record: every lane is told to take nothing.
+  (void)run(*host, 3, 141);
+  bool stopped = true;
+  for (std::size_t i = 0; i < lanes; ++i) stopped = stopped && quad.lane(i).captureEntryStamp() == t3k::QuadProcessor::stopStamp;
+  check(stopped, "after the outer recording ended, every lane carries the stop stamp");
+  {
+    // What the stop stamp does to an armed window: the callback is refused, a real one is taken.
+    t3k::a2::CallbackWindow window;
+    check(window.arm(1, 48000, 64), "arm a lane window");
+    check(!window.begin([]() noexcept { return std::uint64_t{0}; }), "the stop stamp's reading is refused by an armed window");
+    check(static_cast<bool>(window.begin([]() noexcept { return std::uint64_t{5}; })), "a real reading is taken");
+  }
   const auto result = quad.takeCapture();
+  (void)run(*host, 1, 150);
+  bool cleared = true;
+  for (std::size_t i = 0; i < lanes; ++i) cleared = cleared && quad.lane(i).captureEntryStamp() == 0;
+  check(cleared, "taking the capture clears the stop stamp");
   check(result && result->missedCallbacks == 1 && !result->complete, "the missed callback is counted and forces incomplete");
   if (!result) return;
   bool whole = result->entries.size() >= 100;

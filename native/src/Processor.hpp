@@ -343,6 +343,7 @@ public:
   // stores that callback's entry time here before it calls process(), and 0 when
   // no shared capture is running. It only decides where a capture window starts.
   void setCaptureEntryStamp(std::uint64_t ns) noexcept { captureEntryNs_.store(ns, std::memory_order_relaxed); }
+  std::uint64_t captureEntryStamp() const noexcept { return captureEntryNs_.load(std::memory_order_relaxed); }
   std::unique_ptr<A2Capture> takeA2Capture(bool includePartial = false);
 
   void setGpuRequested(bool requested);
@@ -487,7 +488,7 @@ public:
     // the same callback. Zero, the default, reads this processor's own clock.
     const auto beginNow = [this, &captureNow]() noexcept {
       const auto shared = captureEntryNs_.load(std::memory_order_relaxed);
-      return shared ? shared : captureNow();
+      return shared == a2::stopEntryStamp ? 0 : shared ? shared : captureNow();
     };
     auto capture = callbackWindow_.begin(beginNow);
     if (capture) {

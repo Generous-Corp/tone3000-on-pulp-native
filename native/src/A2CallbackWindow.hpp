@@ -14,6 +14,10 @@
 
 namespace t3k::a2 {
 
+// A shared entry stamp with this value means "record nothing": the window's own start reads as 0, which is
+// below any armed earliest start (arm() refuses 0), so an armed window takes no further callback.
+inline constexpr std::uint64_t stopEntryStamp = 1;
+
 // mach_absolute_time in ticks, or 0 where there is none. Convert ticks with the timebase
 // (read off the audio thread) using wide integers: ns = ticks * numer / denom.
 inline std::uint64_t machTicks() noexcept {

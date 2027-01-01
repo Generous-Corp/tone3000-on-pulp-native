@@ -46,7 +46,9 @@ STANDALONE_TIER_REASON = (
 # read and pinned by this command, so the marker describes exactly the bytes under test. The live
 # verifier still requires the process and processor IDs in every four-instance receipt and capture.
 QUAD_LANES_MARKER = b"tone3000.standalone-quad-lanes.v1"
-QUAD_LANES_START = "Start the app with --a2-lanes 4 --a2-heard-lane 0. Use its own settings to stop and restart audio."
+QUAD_LANES_ARGUMENTS = "--a2-lanes 4 --a2-heard-lane 0"
+QUAD_LANES_START = ("For each four-instance row, start the app with the arguments given on that row. One-instance rows "
+                    "use the ordinary launch. Use the app's own settings to stop and restart audio.")
 
 
 def has_quad_lanes_marker(module_bytes):
@@ -229,6 +231,8 @@ def check_inputs(args):
             continue
         row = {"sample_rate": rate, "block_size": block, "instance_count": instances,
                "result": "pending", "a1_gpu_observation": on_cpu and instances == 1}
+        if a2_tier is not None and standalone_lanes and instances == 4:
+            row["launch_arguments"] = QUAD_LANES_ARGUMENTS  # Only the explicit four-processor rows.
         if a2_tier is not None and cell in BLOCKED_TIER_CELLS and not standalone_lanes:
             row.update(result="blocked", reason=STANDALONE_TIER_REASON)
         cells.append(row)

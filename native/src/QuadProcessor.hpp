@@ -93,6 +93,9 @@ public:
     std::size_t heardLane = 0;
   };
 
+  // The shared entry stamp that means "record nothing". Every armed window starts at a real clock reading, far above it.
+  static constexpr std::uint64_t stopStamp = a2::stopEntryStamp;
+
   QuadProcessor() : QuadProcessor(Options{}) {}
   explicit QuadProcessor(Options options)
       : launchHeardLane_(options.heardLane), heardLane_(options.heardLane < laneCount ? options.heardLane : 0) {
@@ -215,6 +218,9 @@ public:
     StandaloneLanes::Inputs inputs{input, input, input, input};
     auto mode = captureMode_.load(std::memory_order_acquire);
     std::uint64_t stamp = 0;
+    // Once the outer recording has ended, for any reason, no armed lane window may take another callback: the
+    // stop stamp is below every window's earliest start, so each lane refuses it until the capture is taken.
+    if (mode == CaptureMode::finished) stamp = stopStamp;
     if (mode == CaptureMode::armed || mode == CaptureMode::running) {
       // One clock reading per callback, shared by every lane's own window, so
       // the windows and the recorder start at the same callback.
