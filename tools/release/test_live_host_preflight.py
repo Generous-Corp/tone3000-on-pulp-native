@@ -95,6 +95,56 @@ class LiveHostPreflight(unittest.TestCase):
         samples.save(build, record)
         self.select("VST3")
 
+    def test_missing_host_does_not_expose_app_path(self):
+        self.run_preflight()
+        self.manifest["hosts"]["reaper"]["path"] = str(self.sample.root / "private-canary.app")
+        result = self.run_preflight(blocked=True)
+        self.assertNotIn("private-canary", json.dumps(result))
+        self.assertEqual(result["reason"], "host Info.plist is too large or changed while reading")
+        with mock.patch.object(preflight, "check_inputs", side_effect=OSError("private-canary.app")):
+            self.assertEqual(self.run_preflight(blocked=True)["reason"], "invalid or unavailable live evidence")
+
+    def test_host_plist_is_bounded_before_preflight_read(self):
+        path = Path(self.manifest["hosts"]["reaper"]["path"]) / "Contents/Info.plist"
+        with path.open("ab") as stream:
+            stream.truncate(65537)
+        with mock.patch("os.fdopen", side_effect=AssertionError("read preflight plist")), \
+                self.assertRaisesRegex(ValueError, "^host Info.plist is too large or changed while reading$"):
+            preflight.check_host(self.manifest, "VST3")
+
+    def test_private_options_never_echo_supplied_values(self):
+        import derive_live_fixture
+        import verify_v004_publication
+        for main, option in ((preflight.main, "--a2-tier"), (preflight.main, "--release-version"),
+                             (preflight.gate.main, "--a2-tier"), (preflight.gate.main, "--release-version"),
+                             (verify_v004_publication.main, "--phase"),
+                             (verify_v004_publication.main, "--release-version"),
+                             (verify_v004_publication.main, "--release-id"),
+                             (verify_v004_publication.main, "--package-id"),
+                             (verify_v004_publication.main, "--checksum-id"),
+                             (derive_live_fixture.main, None)):
+            argv = ([option] if option else []) + ["private-canary"]
+            with self.subTest(cli=main.__module__, option=option), redirect_stderr(io.StringIO()) as err, \
+                    mock.patch("sys.argv", ["private-canary-program", *argv]):
+                with self.assertRaises(SystemExit) as failure:
+                    main(argv)
+                self.assertEqual(failure.exception.code, 2)
+                self.assertNotIn("private-canary", err.getvalue())
+                self.assertIn("invalid evidence arguments", err.getvalue())
+
+    def test_producer_private_cli_diagnostics(self):
+        import produce_live_a2_capture as producer
+        argv = ["private-canary-program", "--tools-dir", ".", "--out", "result"]
+        for role in ("receipt", "observed-cell", "schedule", "source-trace", "audio-map", "raw-lane"):
+            argv.extend(["--" + role, role + ".json", "--" + role + "-sha256", "a" * 64])
+        argv.append("--private-canary-option")
+        with mock.patch("sys.argv", argv), redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(SystemExit) as failure:
+                producer.main()
+        self.assertEqual(failure.exception.code, 2)
+        self.assertNotIn("private-canary", err.getvalue())
+        self.assertIn("produce_live_a2_capture.py: error: invalid evidence arguments", err.getvalue())
+
     def test_v005_baseline_all_five_formats_pending(self):
         self.prepare_v005()
         cells = set()
@@ -181,6 +231,8 @@ class LiveHostPreflight(unittest.TestCase):
         self.assertEqual(set(report["required_receipt_fields"]), set(cell))
         self.assertEqual(set(report["allowed_receipt_fields"]), set(cell) | {"render_source"})
         self.assertNotIn("a2_capture", report["required_collection_entry_fields"])
+        self.assertNotIn("a2_replay", report)
+        self.assertNotIn("a2_replay_sha256", report["required_collection_entry_fields"])
         self.assertNotIn("a2_tier", report["allowed_receipt_fields"])
 
     def test_a2_tier_preflight_reports_pending_capture_and_pinned_model(self):
@@ -195,6 +247,13 @@ class LiveHostPreflight(unittest.TestCase):
         })
         self.assertIn("a2_capture", report["required_collection_entry_fields"])
         self.assertIn("a2_capture_sha256", report["required_collection_entry_fields"])
+        self.assertIn("a2_replay", report["required_collection_entry_fields"])
+        self.assertIn("a2_replay_sha256", report["required_collection_entry_fields"])
+        self.assertIn("a2_raw_lane_sha256", report["required_receipt_fields"])
+        self.assertIn("a2_replay_sha256", report["required_receipt_fields"])
+        self.assertEqual(report["a2_replay"]["producer_sha256"], preflight.gate.live_a2_replay.PRODUCER_SHA256)
+        self.assertEqual(report["a2_replay"]["raw_filename"], "raw.json")
+        self.assertIn("raw_lanes", report["a2_replay"]["input_fields"])
         self.assertIn("a2_nam", report["required_receipt_fields"])
         self.assertIn("a2_model_id", report["required_receipt_fields"])
         self.assertNotIn("tier_observations", report["required_receipt_fields"])

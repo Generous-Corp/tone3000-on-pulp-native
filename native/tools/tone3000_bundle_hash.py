@@ -8,6 +8,12 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
+# Bundle hashing retains each payload for the observer. Bound each allocation
+# before opening its stream. Streaming hashes of standalone files are unaffected.
+MAX_FILE_BYTES = 512 * 1024 * 1024
+MAX_BUNDLE_BYTES = 1 << 30
+
+
 def _path_parts(path: Path):
     """Return absolute components without following caller-controlled links."""
     # abspath would erase a link or a missing parent in "alias/../bundle"
@@ -75,24 +81,28 @@ def _open_entry_at(directory_fd, name, expected, path):
         os.close(fd)
 
 
-def _read_regular_file_at(directory_fd, name, expected, path):
+def _read_regular_file_at(directory_fd, name, expected, path, *, check_opened=None):
     if not stat.S_ISREG(expected.st_mode):
         raise ValueError("expected a regular file")
+    if not 0 <= expected.st_size <= MAX_FILE_BYTES:
+        raise ValueError("bundle file is too large or changed while reading")
     with _open_entry_at(directory_fd, name, expected, path) as fd:
+        if check_opened is not None:
+            check_opened(fd, name)
         with os.fdopen(fd, "rb", closefd=False) as stream:
-            data = stream.read()
-        if os.fstat(fd).st_size != len(data):
+            data = stream.read(expected.st_size + 1)
+        if len(data) != expected.st_size or os.fstat(fd).st_size != len(data):
             raise ValueError(f"file changed during fingerprinting: {path}")
         return data
 
 
-def read_regular_file(path: Path, expected=None) -> bytes:
+def read_regular_file(path: Path, expected=None, *, check_opened=None) -> bytes:
     """Reject a link, FIFO or replacement between enumeration and reading."""
     parts = _path_parts(path)
     with _open_parent(parts) as parent_fd:
         if expected is None:
             expected = os.stat(parts[-1], dir_fd=parent_fd, follow_symlinks=False)
-        data = _read_regular_file_at(parent_fd, parts[-1], expected, path)
+        data = _read_regular_file_at(parent_fd, parts[-1], expected, path, check_opened=check_opened)
     _check_entry(parts, expected)
     return data
 
@@ -109,9 +119,20 @@ def _hash_regular_file(fd, path: Path) -> str:
     return digest.hexdigest()
 
 
+def _charge_payload(remaining, size):
+    if not 0 <= size <= remaining:
+        raise ValueError("bundle payload exceeds size limit")
+    return remaining - size
+
+
 def _bundle_records(directory_fd, relative_dir, root, expected):
-    """Collect bundle entries using only descriptor-relative operations."""
+    """Share one payload budget across the entire traversal, including sibling directories."""
     records = []
+    _collect_records(directory_fd, relative_dir, root, expected, records, MAX_BUNDLE_BYTES)
+    return records
+
+
+def _collect_records(directory_fd, relative_dir, root, expected, records, remaining):
     for name in os.listdir(directory_fd):
         entry = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
         relative = relative_dir / name
@@ -119,15 +140,17 @@ def _bundle_records(directory_fd, relative_dir, root, expected):
         mode = entry.st_mode
         if stat.S_ISDIR(mode):
             with _open_entry_at(directory_fd, name, entry, display) as child_fd:
-                records.extend(_bundle_records(child_fd, relative, root, entry))
+                remaining = _collect_records(child_fd, relative, root, entry, records, remaining)
             records.append((relative, b"directory", entry, b""))
         elif stat.S_ISLNK(mode):
             data = os.fsencode(os.readlink(name, dir_fd=directory_fd))
             current = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
             if not _same_entry(current, entry):
                 raise ValueError(f"link changed during fingerprinting: {display}")
+            remaining = _charge_payload(remaining, len(data))
             records.append((relative, b"symlink", entry, data))
         elif stat.S_ISREG(mode):
+            remaining = _charge_payload(remaining, entry.st_size)
             data = _read_regular_file_at(directory_fd, name, entry, display)
             records.append((relative, b"file", entry, data))
         else:
@@ -135,7 +158,7 @@ def _bundle_records(directory_fd, relative_dir, root, expected):
     current = os.fstat(directory_fd)
     if not _same_entry(current, expected):
         raise ValueError(f"directory changed during fingerprinting: {root / relative_dir}")
-    return records
+    return remaining
 
 
 def _hash_bundle(root_fd, path, root_entry, observe):

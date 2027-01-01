@@ -15,7 +15,9 @@ import re
 from live_media import is_image, is_recording, lacks_padding
 from live_receipt_schema import (A1_CONVERSION_LATENCY, MAX_FUTURE_SKEW, MAX_RECEIPT_AGE, _group_identity, digest_value, object_value, require, text_value,
                                  timestamp_value, validate_a1_gpu_binding)
-from tone3000_bundle_hash import read_regular_file
+import live_a2_evidence as private
+
+MEDIA_LIMIT = 512 * private.MIB
 
 TIERS = ("A2Lite", "A2Full")  # the order in which a cell observes them
 SAMPLES = ("play_start", "play_end", "restart_start", "restart_end")
@@ -52,7 +54,8 @@ def _file(value, name, kinds):
     value = object_value(value, name)
     require(set(value) == {"path", "sha256"}, f"{name} needs exactly a path and a SHA-256")
     pin = digest_value(value["sha256"], f"{name} SHA-256")
-    data = read_regular_file(Path(text_value(value["path"], f"{name} path")))
+    path = Path(text_value(value["path"], f"{name} path"))
+    data = private.read_input(path, MEDIA_LIMIT, "live media")
     require(data and hashlib.sha256(data).hexdigest() == pin, f"{name} differs from its SHA-256")
     whole, wanted = kinds
     require(not (whole is is_recording and lacks_padding(data)),

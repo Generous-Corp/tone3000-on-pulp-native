@@ -6,7 +6,6 @@ audio or creates a live receipt. Every cell still needs independent observation.
 """
 from __future__ import annotations
 
-import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -18,6 +17,7 @@ import stat
 import subprocess
 from xml.parsers.expat import ExpatError
 
+import live_a2_evidence as private
 import validate_v004 as installer
 import verify_live_host_receipt as gate
 from live_receipt_schema import digest_value, object_value, observation_value, require, text_value
@@ -155,8 +155,7 @@ def check_host(manifest, fmt):
     path = Path(identity["path"])
     require(path.is_absolute() and ".." not in path.parts and path.suffix == ".app",
             "expected an absolute host app path")
-    info = plistlib.loads(gate.read_regular_file(path / "Contents/Info.plist"),
-                          dict_type=installer.PlistDictionary)
+    info = gate.host_plist(path)
     require(info["CFBundleIdentifier"] == identity["bundle_id"] == gate.HOST_IDS[name]
             and info["CFBundleShortVersionString"] == identity["version"]
             and info["CFBundleVersion"] == identity["build"], f"{name} host identity changed")
@@ -271,9 +270,19 @@ def check_inputs(args):
     if standalone_lanes:
         report["standalone_four_lane"] = {"marker": QUAD_LANES_MARKER.decode(), "status": "present_in_module"}
     if a2_tier is not None:
+        producer = gate.live_a2_replay.load_producer(gate.read_regular_file)
+        producer.fixture_tool()
         report.update(
             a2_tier=a2_tier,
             a2_capture={"required": True, "status": "pending"},
+            a2_replay={"required": True, "schema": gate.live_a2_replay.SCHEMA,
+                       "producer_sha256": gate.live_a2_replay.PRODUCER_SHA256,
+                       "fixture_tool_sha256": producer.FIXTURE_TOOL_SHA256,
+                       "input_fields": [*gate.live_a2_replay.INPUTS, "raw_lanes"],
+                       "raw_filename": gate.live_a2_replay.RAW_FILENAME,
+                       "lane_pins": "a2_raw_lane_sha256 in instance order",
+                       "quad_fields": ["quad_evidence", "fixture_source"],
+                       "derived_quad_fields": ["fixture_record", "fixture_derived_dir"]},
             a2_model_identity={
                 "tier": a2_tier, "model_id": gate.A2_MODEL_IDS[a2_tier],
                 "model_sha256": gate.A2_MODEL_SHA256,
@@ -287,7 +296,7 @@ def check_inputs(args):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = private.EvidenceParser(prog="live_host_preflight.py", description=__doc__, allow_abbrev=False)
     gate.add_release_version(parser)
     parser.add_argument("--installer-receipt", type=Path, required=True)
     parser.add_argument("--installer-receipt-sha256", required=True)
@@ -302,7 +311,7 @@ def main(argv=None):
         report = check_inputs(args)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError,
             ExpatError, plistlib.InvalidFileException, EOFError, subprocess.SubprocessError) as error:
-        report = {"status": "blocked", "reason": str(error)}
+        report = {"status": "blocked", "reason": gate.evidence_error(error)}
     report.update(schema="tone3000.live-host-preflight.v1",
                   preflight_timestamp_utc=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
                   claims={"live_host_verification": False, "realtime_a2": False},
