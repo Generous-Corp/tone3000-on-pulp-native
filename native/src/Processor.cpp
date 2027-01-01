@@ -1180,6 +1180,14 @@ std::unique_ptr<Processor::A2Capture> Processor::takeA2CaptureImpl(
   } else {
     while (!lock.try_lock()) {
       if (std::chrono::steady_clock::now() >= deadline) return {};
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+      if (disposition == A2CaptureTake::Worker &&
+          testCaptureTakeRetryPause_.load(std::memory_order_acquire)) {
+        testCaptureTakeRetryReached_.store(true, std::memory_order_release);
+        for (int i = 0; i < 2000 && testCaptureTakeRetryPause_.load(std::memory_order_acquire); ++i)
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+#endif
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
   }
@@ -1193,6 +1201,12 @@ std::unique_ptr<Processor::A2Capture> Processor::takeA2CaptureImpl(
     if (!owned || !activeCapture_->automaticExport || activeCapture_->ticket != owned) return {};
   } else if (!expectedTicket || !activeCapture_->automaticExport ||
              activeCapture_->ticket != expectedTicket) return {};
+  // The lock may become available just after the last expiry check in the
+  // retry loop. Classify at detachment under that lock, before taking rows.
+  if (disposition == A2CaptureTake::Worker && std::chrono::steady_clock::now() >= deadline) {
+    disposition = A2CaptureTake::Deadline;
+    includePartial = true;
+  }
   auto snapshot = callbackWindow_.take(includePartial);
   if (!snapshot) return {};
   captureExportArmedGeneration_.store(0, std::memory_order_release);

@@ -669,7 +669,10 @@ handoff is exchanged atomically so the worker and control side cannot write
 the same capture twice. Lifecycle ownership is read and detached under the
 same rig lock as arming, before cancellation. Lifecycle and deadline
 dispositions are frozen at detachment, separate from the callback verdict;
-the serializer reads all three without changing them. A worker exports only
+the serializer reads all three without changing them. Collection rechecks the
+deadline under the rig lock: a lock acquired after expiry gives the detached
+window a diagnostic disposition even if the preceding retry check was early.
+A worker exports only
 the ticket it armed. Public arm and take operations are manual-only, and one
 processor instance selects manual or automatic mode once. Successful file
 creation still depends on a writable validated directory.

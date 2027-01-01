@@ -316,6 +316,12 @@ struct NamStageTestAccess {
   static std::unique_lock<std::mutex> holdCaptureRig(Processor& p) {
     return std::unique_lock<std::mutex>(p.rigMutex_);
   }
+  static void pauseCaptureTakeRetry(Processor& p, bool pause) {
+    p.testCaptureTakeRetryPause_.store(pause, std::memory_order_release);
+  }
+  static bool captureTakeRetryReached(const Processor& p) {
+    return p.testCaptureTakeRetryReached_.load(std::memory_order_acquire);
+  }
   static void captureWriterPause(Processor& p, bool pause) {
     p.testCaptureWriterPause_.store(pause, std::memory_order_release);
   }
@@ -3140,10 +3146,64 @@ void checkDeadlineDisposition(const Bytes& bytes, const std::filesystem::path& b
   check(raw.at("callback_count") == 512, "deadline disposition lost callback rows");
 }
 
+void checkDeadlineCrossingLock(const Bytes& bytes, const std::filesystem::path& base) {
+  const auto directory = base.string() + "-deadline-crossing";
+  std::filesystem::create_directories(directory);
+  setenv("TONE3000_A2_CAPTURE_DIR", directory.c_str(), 1);
+  Host host(createTone3000Vst3);
+  unsetenv("TONE3000_A2_CAPTURE_DIR");
+  startObservedForResume(host, bytes, true, false);
+  auto& processor = static_cast<Processor&>(*host.processor());
+  Access::captureHealthyDelivery(processor, true);
+  Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
+  Access::suspendCaptureWorker(processor, false);
+  const auto armedBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+  while (!Access::captureArmed(processor) && std::chrono::steady_clock::now() < armedBy)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  check(Access::captureArmed(processor), "deadline crossing worker did not arm");
+  Access::suspendCaptureWorker(processor, true);
+  for (int block = 0; block < 512; ++block) processHostBlock(host, 64);
+  check(Access::completedWindow(processor), "deadline crossing window did not complete");
+
+  auto held = Access::holdCaptureRig(processor);
+  Access::pauseCaptureTakeRetry(processor, true);
+  Access::captureArmDeadlineMs(processor, 100);
+  const auto deadline = Access::captureArmDeadline(processor);
+  Access::suspendCaptureWorker(processor, false);
+  const auto enteredBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+  while (!Access::captureTakeRetryReached(processor) && std::chrono::steady_clock::now() < enteredBy)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  const bool entered = Access::captureTakeRetryReached(processor);
+  std::this_thread::sleep_until(deadline + std::chrono::milliseconds(2));
+  held.unlock();
+  Access::pauseCaptureTakeRetry(processor, false);
+  check(entered, "deadline crossing worker never contended on the rig lock");
+
+  std::vector<std::filesystem::path> files;
+  const auto writtenBy = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  do {
+    files.clear();
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(directory))
+      if (entry.is_regular_file()) files.push_back(entry.path());
+    if (files.size() == 1) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  } while (std::chrono::steady_clock::now() < writtenBy);
+  check(files.size() == 1 && files.front().filename() == "raw.failed.json",
+        "post-deadline lock acquisition produced a healthy or missing capture");
+  std::ifstream input(files.front(), std::ios::binary);
+  const auto raw = nlohmann::json::parse(input);
+  check(raw.at("callback_count") == 512 && raw.at("callbacks").size() == 512,
+        "deadline crossing lost or duplicated callback rows");
+  check(Access::serializerDeadlineVerdict(processor) == 1,
+        "deadline crossing changed the completed callback verdict");
+  host.release();
+}
+
 void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path& base) {
   checkIndependentWindowInterleavings();
   checkOwnerPublicationRace(bytes, base);
   checkDeadlineDisposition(bytes, base);
+  checkDeadlineCrossingLock(bytes, base);
   using Factory = std::unique_ptr<pulp::format::Processor>(*)();
   const auto waitForArmed = [](Processor& processor, std::chrono::milliseconds timeout) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -5489,7 +5549,7 @@ int main(int argc, char** argv) {
     check(argc == 2 || argc == 3,
           "Supply a new preset path and optionally capture, capture-io, pdc, held, history, loss, toggle, tier, preset, preset-reserve, control-history, mix-preset, eq-history, concurrent, process-clock, observed, idle-resume, stale-tier, fifth, history-reserve, history-cpu, fifth-undo, fifth-preset, fifth-guard, refused-preset or ineligible");
     const std::string_view which = argc == 3 ? argv[2] : "";
-    check(which.empty() || which == "capture" || which == "capture-io" || which == "capture-io-queued" || which == "capture-io-foreign" || which == "capture-io-owner-race" || which == "capture-io-deadline" || which == "pdc" || which == "held" || which == "history" || which == "loss" || which == "toggle" ||
+    check(which.empty() || which == "capture" || which == "capture-io" || which == "capture-io-queued" || which == "capture-io-foreign" || which == "capture-io-owner-race" || which == "capture-io-deadline" || which == "capture-io-deadline-crossing" || which == "pdc" || which == "held" || which == "history" || which == "loss" || which == "toggle" ||
           which == "tier" || which == "preset" || which == "preset-reserve" ||
           which == "control-history" || which == "mix-preset" || which == "eq-history" ||
           which == "concurrent" || which == "process-clock" ||
@@ -5529,6 +5589,11 @@ int main(int argc, char** argv) {
       const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
       checkDeadlineDisposition(bytes, std::filesystem::absolute(
           std::filesystem::path(argv[1]).parent_path() / ("capture-io-deadline-" + std::to_string(nonce))));
+    }
+    if (which == "capture-io-deadline-crossing") {
+      const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+      checkDeadlineCrossingLock(bytes, std::filesystem::absolute(
+          std::filesystem::path(argv[1]).parent_path() / ("capture-io-deadline-crossing-" + std::to_string(nonce))));
     }
     if (which.empty() || which == "pdc") checkParallelPdc(bytes);
     if (which.empty() || which == "tier") {
