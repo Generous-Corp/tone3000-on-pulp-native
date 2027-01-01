@@ -478,7 +478,12 @@ t3k::QuadProcessor::CaptureResult syntheticResult() {
     Q::LaneResult lane;
     lane.index = i;
     lane.processorId = static_cast<std::uint32_t>(i + 1);
-    lane.input.assign(512 * 128 * 2, 0.1f + static_cast<float>(i));
+    // What the recorder gives lane i: fixture[n + offset] * gain of one lane 0 fixture (stereo planes, frames + 3 long).
+    lane.input.resize(512 * 128 * 2);
+    for (std::size_t n = 0; n < 512 * 128; ++n)
+      for (std::size_t c = 0; c < 2; ++c)
+        lane.input[c * 512 * 128 + n] = (0.1f + 0.0001f * static_cast<float>((n + t3k::A2LaneAudioRecorder::pathOffset(i)) % 997) +
+                                 0.01f * static_cast<float>(c)) * t3k::A2LaneAudioRecorder::pathGain(i);
     lane.output.assign(512 * 128 * 2, 0.2f + static_cast<float>(i));
     lane.capture = std::make_unique<t3k::Processor::A2Capture>();
     lane.capture->singleRig = true;
@@ -702,6 +707,11 @@ void checkRawRowsAndCompleteness() {
          for (std::size_t j = 101; j < 512; ++j) { b[j].before.gpuBlocks += 0; }
          b[101].before.gpuBlocks = b[100].after.gpuBlocks + 1; },
        "\"outer_index\":100", "between callbacks"},
+      {"every GPU block credited to the first callback", [](Q::CaptureResult& r) {
+         // Continuous and exact in aggregate, but 512 quanta cannot have come out of one 128-frame callback.
+         auto& b = r.lanes[1].capture->timing->blocks;
+         for (std::size_t j = 0; j < 512; ++j) { b[j].before.gpuBlocks = j ? 1512 : 1000; b[j].after.gpuBlocks = 1512; } },
+       "\"gpu_blocks\":1512", "input given so far"},
       {"device copy lane differs from launch", [](Q::CaptureResult& r) { r.launchHeardLane = 1; },
        "\"outer_index\":0", "chosen at launch"},
       {"device copy saw another lane too", [](Q::CaptureResult& r) { r.heardMask = 3; }, "\"outer_index\":0", "chosen at launch"},
@@ -1289,6 +1299,45 @@ void checkQualificationInputIsolation() {
   std::filesystem::remove_all(directory);
 }
 
+// A Standalone device may deliver one channel. Qualification ignores device input, so it must still record
+// every callback; the mono buffer must not be refused before silence replaces it.
+void checkQualificationMonoDeviceInput() {
+  const auto directory = std::filesystem::path("quad-mono-input-test");
+  std::filesystem::remove_all(directory);
+  std::filesystem::create_directories(directory);
+  const auto fixture = directory / "fixture.wav";
+  writeFixtureWav(fixture, 512 * 64 + 16);
+  block = 64;
+  Host host(createQuad);
+  auto& quad = quadOf(host);
+  const auto models = laneModels();
+  for (std::size_t i = 0; i < lanes; ++i) seed(quad.lane(i), models[i], i % 2 == 1);
+  t3k::QuadProcessor::Qualification qualification;
+  qualification.fixture = fixture;
+  qualification.evidence = directory / "evidence";
+  qualification.warmupSeconds = 0;
+  qualification.audioOnly = true;
+  quad.configureQualification(qualification);
+  host.prepare(rate, 4096, 2, 2);
+  bool finished = false;
+  for (std::size_t index = 0; index < 12000 && !finished; ++index) {
+    pulp::audio::Buffer<float> source(1, block), destination(2, block);
+    for (std::size_t frame = 0; frame < block; ++frame) source.channel(0)[frame] = 0.3f;
+    auto view = destination.view();
+    host.process(view, std::as_const(source).view());
+    std::this_thread::sleep_for(std::chrono::microseconds(500));
+    finished = has(quad.qualificationStatus(), "evidence at");
+  }
+  check(finished, "a mono device input must not stop the qualification capture from finishing");
+  const auto manifest = readAll(qualification.evidence / "lane-evidence.json");
+  check(has(manifest, "\"recorder_valid\": true"), "a mono device input must not invalidate the recorder");
+  check(!has(manifest, "invalid, missing or misordered callback"), "a mono device input must not be a missed callback");
+  for (std::size_t i = 0; i < lanes; ++i)
+    check(!readAll(qualification.evidence / ("lane-" + std::to_string(i) + "-output.f32le")).empty(),
+          "a mono device input must still record each lane output");
+  host.release();
+}
+
 void checkBufferedWriteFailure() {
   struct BufferedFile {
     bool good, failOnClose;
@@ -1400,6 +1449,7 @@ int main() {
     section("raw-rows-and-completeness", checkRawRowsAndCompleteness);
     section("worker-lifetime-while-recording", checkWorkerLifetime);
     section("qualification-input-isolation", checkQualificationInputIsolation);
+    section("qualification-mono-device-input", checkQualificationMonoDeviceInput);
     section("buffered-write-failure", checkBufferedWriteFailure);
     section("persistence", checkPersistence);
     section("fixture-loader", checkFixtureLoader);

@@ -14,7 +14,7 @@ def main():
     executable = args.executable.resolve(strict=True)
     verifier = Path(__file__).resolve().parents[2] / "tools/release/verify_lane_evidence.py"
     names = ("quad-evidence-test", "quad-rows-test", "quad-heard2-evidence", "quad-heard-bad",
-             "quad-heard2-real", "quad-worker-test", "quad-input-isolation-test", "quad-loader-test")
+             "quad-heard2-real", "quad-worker-test", "quad-input-isolation-test", "quad-loader-test", "quad-mono-input-test")
     # This wrapper owns only its unique directory under the caller-selected CWD.
     with tempfile.TemporaryDirectory(prefix="quad-workspace-test-", dir=Path.cwd()) as temporary:
         root = Path(temporary)

@@ -5,6 +5,7 @@ import shutil
 import struct
 import tempfile
 import unittest
+from array import array
 from unittest import mock
 from pathlib import Path
 
@@ -20,22 +21,46 @@ def wav_of(pcm):
             + b"data" + struct.pack("<I", len(pcm)) + pcm)
 
 
-def build(directory, heard=2, callbacks=4, block=128):
+_PAYLOADS = {}
+
+
+def payloads(frames):
+    """Per lane (input, output) float32 payloads of a recorder-valid capture of frames frames: lane i plays
+    fixture[n + offset_i] * gain_i of one lane 0 fixture, so the lanes are related exactly as the recorder relates them."""
+    if frames not in _PAYLOADS:
+        fixture = array("f", [((n * 37) % 2001 - 1000) / 1024.0 for n in range((frames + 3) * 2)])
+        result = []
+        for lane, (offset, gain) in enumerate(tool.PATHS):
+            usable = array("f", [value * gain for value in fixture[offset * 2:(offset + frames) * 2]])
+            output = array("f", [((n * 11 + lane * 101) % 977) / 2048.0 for n in range(frames * 2)])
+            result.append((usable.tobytes(), output.tobytes()))
+        _PAYLOADS[frames] = (fixture.tobytes(), result)
+    return _PAYLOADS[frames]
+
+
+def fixture_wav(frames):
+    return wav_of(payloads(frames)[0])
+
+
+def build(directory, heard=2, callbacks=512, block=128):
     directory.mkdir(parents=True, exist_ok=True)
     window = f"w-1-48000-1-{100 * (callbacks - 1) + 1}"
     rows = "".join(json.dumps({"index": j, "heard_lane_index": heard, "cycle_ns": 100 * j + 1, "observed_entry_steady_ns": 100 * j + 1, "outer_exit_steady_ns": 100 * j + 91, "frames": block}) + "\n" for j in range(callbacks))
     (directory / "callback-entry.jsonl").write_text(rows)
+    fixture, lane_payloads = payloads(callbacks * block)
     manifest = {"schema": tool.SCHEMA, "window_id": window, "heard_lane_index": heard, "launch_heard_lane_index": heard, "observed_heard_lane_mask": 1 << heard,
                 "heard_lane_fixed": True, "complete": True, "recorder_valid": True, "windows_aligned": True, "incomplete_reasons": [], "process_id": 1, "first_cycle_ns": 1, "last_cycle_ns": 100 * (callbacks - 1) + 1,
                 "callback_count": callbacks, "block_size": block, "sample_rate": 48000, "frames": callbacks * block,
+                "fixture_sha256": sha(wav_of(fixture)), "fixture_frames": callbacks * block + 3,
                 "first_outer_index": 0, "last_outer_index": callbacks - 1, "callback_entry_file": "callback-entry.jsonl",
                 "callback_entry_sha256": sha(rows.encode()), "lanes": []}
+    quanta = callbacks * block // 128
     for lane in range(4):
         entry = {"index": lane, "process_id": 1, "processor_id": lane + 1, "window_id": window, "frames": callbacks * block, "channels": 2,
-                 "single_rig": True, "window_callbacks": callbacks, "window_target": callbacks, "initial_gpu_blocks": 0, "final_gpu_blocks": callbacks,
+                 "single_rig": True, "window_callbacks": callbacks, "window_target": callbacks, "initial_gpu_blocks": 0, "final_gpu_blocks": quanta,
+                 "path_offset_frames": tool.PATHS[lane][0], "path_gain": tool.PATHS[lane][1], "added_latency_samples": 0,
                  "first_outer_index": 0, "last_outer_index": callbacks - 1}
-        for direction in ("input", "output"):
-            pcm = struct.pack(f"<{2 * callbacks * block}f", *[lane + 0.1 * n + (0.5 if direction == "output" else 0) for n in range(2 * callbacks * block)])
+        for direction, pcm in zip(("input", "output"), lane_payloads[lane]):
             (directory / f"lane-{lane}-{direction}.f32le").write_bytes(pcm)
             (directory / f"lane-{lane}-{direction}.wav").write_bytes(wav_of(pcm))
             entry.update({f"{direction}_wav_file": f"lane-{lane}-{direction}.wav", f"{direction}_wav_sha256": sha(wav_of(pcm)),
@@ -43,7 +68,7 @@ def build(directory, heard=2, callbacks=4, block=128):
                           f"{direction}_f32le_frames": callbacks * block, f"{direction}_f32le_channels": 2})
         text = "".join(json.dumps({"lane": lane, "outer_index": j, "cycle_ns": 100 * j + 1, "frames": block, "sample_rate": 48000, "rig_generation": 7,
                                     "start_ns": 100 * j + 2 + 10 * lane, "end_ns": 100 * j + 7 + 10 * lane, "realtime": True, "discontinuity": False, "since_cycle_entry_ns": 1 + 10 * lane, "start_mach_ns": 0, "end_mach_ns": 0,
-                                    "before": {"gpu_blocks": j, "fallback_blocks": 0, "dropouts": 0, "protected_cpu_blocks": 0, "live": True, "protected_audio": False}, "after": {"gpu_blocks": j + 1, "fallback_blocks": 0, "dropouts": 0, "protected_cpu_blocks": 0, "live": True, "protected_audio": False}}) + "\n" for j in range(callbacks))
+                                    "before": {"gpu_blocks": j * block // 128, "fallback_blocks": 0, "dropouts": 0, "protected_cpu_blocks": 0, "live": True, "protected_audio": False}, "after": {"gpu_blocks": (j + 1) * block // 128, "fallback_blocks": 0, "dropouts": 0, "protected_cpu_blocks": 0, "live": True, "protected_audio": False}}) + "\n" for j in range(callbacks))
         (directory / f"lane-{lane}-callbacks.jsonl").write_text(text)
         entry.update({"callbacks_file": f"lane-{lane}-callbacks.jsonl", "callbacks_sha256": sha(text.encode())})
         manifest["lanes"].append(entry)
@@ -353,6 +378,123 @@ class LaneEvidence(unittest.TestCase):
         build(self.dir, block=127)
         with self.assertRaises(tool.EvidenceError):
             tool.check_manifest(self.dir)
+
+    def repin(self, lane, direction, pcm):
+        """Replace one lane payload (PCM and WAV both) and re-pin every digest consistently."""
+        data = json.loads((self.dir / "lane-evidence.json").read_text())
+        entry = data["lanes"][lane]
+        (self.dir / entry[f"{direction}_f32le_file"]).write_bytes(pcm)
+        (self.dir / entry[f"{direction}_wav_file"]).write_bytes(wav_of(pcm))
+        entry[f"{direction}_f32le_sha256"] = sha(pcm)
+        entry[f"{direction}_wav_sha256"] = sha(wav_of(pcm))
+        if data["heard_lane_index"] == lane and direction == "output":
+            point(data, lane)
+        write(self.dir, data)
+
+    def test_all_gpu_blocks_credited_to_the_first_callback_is_refused(self):
+        for index in range(4):
+            build(self.dir)
+            data = json.loads((self.dir / "lane-evidence.json").read_text())
+            lane = data["lanes"][index]
+            path = self.dir / lane["callbacks_file"]
+            rows = [json.loads(line) for line in path.read_text().splitlines()]
+            total = rows[-1]["after"]["gpu_blocks"]
+            for j, row in enumerate(rows):
+                row["before"]["gpu_blocks"] = 0 if j == 0 else total
+                row["after"]["gpu_blocks"] = total
+            content = "".join(json.dumps(row) + "\n" for row in rows)
+            path.write_text(content)
+            lane["callbacks_sha256"] = sha(content.encode())
+            write(self.dir, data)
+            with self.subTest(lane=index), self.assertRaisesRegex(tool.EvidenceError, "than its input allows"):
+                tool.check_manifest(self.dir)
+
+    def test_a_complete_capture_has_the_recorders_whole_window(self):
+        for callbacks in (1, 4, 511, 513):
+            build(self.dir, callbacks=callbacks)
+            with self.subTest(callbacks=callbacks), self.assertRaisesRegex(tool.EvidenceError, "callbacks"):
+                tool.check_manifest(self.dir)
+
+    def test_a_44100_capture_needs_588_callbacks(self):
+        build(self.dir)
+        data = json.loads((self.dir / "lane-evidence.json").read_text())
+        data["sample_rate"] = 44100
+        write(self.dir, data)
+        with self.assertRaises(tool.EvidenceError):
+            tool.check_manifest(self.dir)
+        self.assertEqual(tool.CALLBACK_CAPACITY, {44100: 588, 48000: 512, 96000: 512})
+
+    def test_one_declared_fixture_frame_cannot_supply_the_recorded_frames(self):
+        for declared in (1, 65536, 65536 + 2):
+            build(self.dir)
+            data = json.loads((self.dir / "lane-evidence.json").read_text())
+            data["fixture_frames"] = declared
+            write(self.dir, data)
+            with self.subTest(declared=declared), self.assertRaisesRegex(tool.EvidenceError, "fixture"):
+                tool.check_manifest(self.dir)
+        build(self.dir)
+        data = json.loads((self.dir / "lane-evidence.json").read_text())
+        for key in ("fixture_sha256", "fixture_frames"):
+            bad = dict(data)
+            del bad[key]
+            write(self.dir, bad)
+            with self.subTest(missing=key), self.assertRaises(tool.EvidenceError):
+                tool.check_manifest(self.dir)
+
+    def test_lane_one_input_copied_into_lane_zero_is_refused(self):
+        build(self.dir)
+        self.repin(0, "input", (self.dir / "lane-1-input.f32le").read_bytes())
+        with self.assertRaisesRegex(tool.EvidenceError, "lane 1 input is not"):
+            tool.check_manifest(self.dir)
+
+    def test_each_lane_input_is_its_own_transform_of_the_fixture(self):
+        for lane in (1, 2, 3):
+            build(self.dir)
+            wrong = (self.dir / f"lane-{lane % 3 + 1}-input.f32le").read_bytes()
+            self.repin(lane, "input", wrong)
+            with self.subTest(lane=lane), self.assertRaisesRegex(tool.EvidenceError, f"lane {lane} input is not"):
+                tool.check_manifest(self.dir)
+
+    def test_the_recorders_paths_are_required(self):
+        for field, value in (("path_offset_frames", 0), ("path_gain", 1.0), ("path_offset_frames", None)):
+            build(self.dir)
+            data = json.loads((self.dir / "lane-evidence.json").read_text())
+            data["lanes"][1][field] = value
+            write(self.dir, data)
+            with self.subTest(field=field, value=value), self.assertRaises(tool.EvidenceError):
+                tool.check_manifest(self.dir)
+
+    def test_a_nan_sample_in_matching_wav_and_pcm_is_refused(self):
+        for direction, lane in (("output", 0), ("output", 3), ("input", 2)):
+            build(self.dir)
+            pcm = bytearray((self.dir / f"lane-{lane}-{direction}.f32le").read_bytes())
+            pcm[4000:4004] = struct.pack("<f", float("nan"))
+            self.repin(lane, direction, bytes(pcm))
+            with self.subTest(direction=direction, lane=lane), self.assertRaisesRegex(tool.EvidenceError, "NaN or infinite"):
+                tool.check_manifest(self.dir)
+        build(self.dir)
+        pcm = bytearray((self.dir / "lane-1-output.f32le").read_bytes())
+        pcm[0:4] = struct.pack("<f", float("inf"))
+        self.repin(1, "output", bytes(pcm))
+        with self.assertRaises(tool.EvidenceError):
+            tool.check_manifest(self.dir)
+
+    def test_the_fixture_file_is_compared_when_it_is_given(self):
+        build(self.dir)
+        fixture = self.dir.parent / (self.dir.name + "-fixture.wav")
+        self.addCleanup(lambda: fixture.unlink() if fixture.exists() else None)
+        fixture.write_bytes(fixture_wav(512 * 128))
+        tool.check_manifest(self.dir, fixture_path=fixture)
+        pcm = bytearray(payloads(512 * 128)[0])
+        pcm[8:12] = struct.pack("<f", 0.123)
+        fixture.write_bytes(wav_of(bytes(pcm)))
+        with self.assertRaisesRegex(tool.EvidenceError, "not the one the manifest names"):
+            tool.check_manifest(self.dir, fixture_path=fixture)
+        data = json.loads((self.dir / "lane-evidence.json").read_text())
+        data["fixture_sha256"] = sha(wav_of(bytes(pcm)))
+        write(self.dir, data)
+        with self.assertRaises(tool.EvidenceError):
+            tool.check_manifest(self.dir, fixture_path=fixture)
 
     def test_complete_requires_realtime_continuous_callbacks(self):
         for index in range(4):

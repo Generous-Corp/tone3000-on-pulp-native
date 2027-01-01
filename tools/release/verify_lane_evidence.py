@@ -9,14 +9,36 @@ and its entry file both being repinned consistently to another lane.
 """
 import hashlib
 import json
+import math
 import stat
 import sys
+from array import array
 from pathlib import Path
 
 import derive_live_fixture
 
 SCHEMA = "tone3000.standalone-lane-evidence.v1"
 LANES = 4
+# The recorder's own invariants (native/src/A2LaneAudio.hpp): the only rates and block sizes it records, one fixed
+# window length per rate, and lane i plays fixture[n + offset_i] * gain_i.
+CALLBACK_CAPACITY = {44100: 588, 48000: 512, 96000: 512}
+BLOCK_SIZES = (32, 64, 128)
+PATHS = ((0, 1.0), (1, -0.75), (2, 0.5), (3, -0.25))
+
+
+def _ceil_div(numerator, denominator):
+    return -(-numerator // denominator)
+
+
+def _floats(pcm: bytes, label: str) -> array:
+    """Little-endian float32 samples of one payload, every one finite."""
+    values = array("f")
+    values.frombytes(pcm)
+    if sys.byteorder == "big":
+        values.byteswap()
+    if not all(map(math.isfinite, values)):
+        raise EvidenceError(f"{label} holds a NaN or infinite sample")
+    return values
 
 
 class EvidenceError(ValueError):
@@ -59,7 +81,7 @@ def _wav_shape(wav: bytes, label: str):
         raise EvidenceError(f"{label}: {error}") from error
 
 
-def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, lane=None, heard=None, gpu_bounds=None, single_rig=None, complete=False, quanta=None):
+def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, lane=None, heard=None, gpu_bounds=None, single_rig=None, complete=False, quanta=None, latency_blocks=0):
     """One row per outer callback: first, first + 1, ... with no repeat, gap or extra, from this one buffer."""
     rows = [json.loads(line) for line in data.decode().splitlines() if line]
     if len(rows) != count:
@@ -94,7 +116,9 @@ def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, la
     if complete and lane is not None:
         baseline = None
         previous_gpu = None
-        for row in rows:
+        initial_gpu = _uint(rows[0].get("before", {}).get("gpu_blocks") if isinstance(rows[0].get("before"), dict) else None,
+                            f"{label} before gpu_blocks")
+        for position, row in enumerate(rows):
             if row.get("realtime") is not True or row.get("discontinuity") is not False:
                 raise EvidenceError(f"{label} complete capture is offline or discontinuous")
             for edge in ("before", "after"):
@@ -111,6 +135,12 @@ def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, la
                 if previous_gpu is not None and ((edge == "before" and gpu != previous_gpu) or gpu < previous_gpu):
                     raise EvidenceError(f"{label} complete capture has discontinuous GPU delivery")
                 previous_gpu = gpu
+            # Causality: the model has only been given (position + 1) callbacks of input, so it cannot have
+            # delivered more whole quanta than that input holds, plus what its latency had already buffered
+            # before the window and one block of resampler phase. All 512 blocks in callback 0 is impossible.
+            ceiling = _ceil_div((position + 1) * frames * 48000, rate * 128) + latency_blocks + 1
+            if row["after"]["gpu_blocks"] - initial_gpu > ceiling:
+                raise EvidenceError(f"{label} credits more GPU blocks by callback {position} than its input allows")
         if rows[-1]["after"]["gpu_blocks"] - rows[0]["before"]["gpu_blocks"] != quanta:
             raise EvidenceError(f"{label} complete GPU delivery differs from the model quanta")
     return cycles, rows
@@ -171,7 +201,21 @@ def _complete_timing(manifest, entries, lanes):
         previous_cycle, previous_exit = cycle, outer_exit
 
 
-def check_manifest(directory: Path, expected_heard_lane=None):
+def _fixture_samples(data: bytes):
+    """(rate, interleaved float32 samples) of a fixture: a derived float32 file, or the pinned 16-bit original."""
+    try:
+        rate, _, frames = derive_live_fixture._float_wav_shape(data)
+        return rate, _floats(data[44:44 + frames * 8], "the fixture")
+    except derive_live_fixture.FixtureError:
+        pass
+    try:
+        rate, _, planes = derive_live_fixture.read_wav(data)
+    except derive_live_fixture.FixtureError as error:
+        raise EvidenceError(f"the fixture cannot be read: {error}") from error
+    return rate, array("f", [planes[channel][n] for n in range(len(planes[0])) for channel in (0, 1)])
+
+
+def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None):
     directory = Path(directory)
     manifest = json.loads(_read_child(directory, "lane-evidence.json"))
     if not isinstance(manifest, dict) or manifest.get("schema") != SCHEMA:
@@ -220,8 +264,21 @@ def check_manifest(directory: Path, expected_heard_lane=None):
     last_cycle = _uint(manifest.get("last_cycle_ns"), "last_cycle_ns", minimum=1)
     if window_id != f"w-{process_id}-{rate}-{first_cycle}-{last_cycle}":
         raise EvidenceError("window_id must encode the process, rate and cycle bounds")
+    if manifest["complete"]:
+        # A complete capture is exactly the recorder's fixed window, of a fixture long enough to feed every lane.
+        if rate not in CALLBACK_CAPACITY or block_size not in BLOCK_SIZES:
+            raise EvidenceError("the recorder only records 44100, 48000 or 96000 Hz in 32, 64 or 128 frame callbacks")
+        if count != CALLBACK_CAPACITY[rate]:
+            raise EvidenceError(f"a complete capture at {rate} Hz has {CALLBACK_CAPACITY[rate]} callbacks, not {count}")
+        fixture_digest = manifest.get("fixture_sha256")
+        if type(fixture_digest) is not str or len(fixture_digest) != 64 or \
+                any(c not in "0123456789abcdef" for c in fixture_digest):
+            raise EvidenceError("fixture_sha256 must be a 64-digit lowercase hex digest")
+        if _uint(manifest.get("fixture_frames"), "fixture_frames", minimum=1) < expected_frames + PATHS[-1][0]:
+            raise EvidenceError("the fixture is too short to have supplied the recorded frames and the path offsets")
     ids = set()
     pinned_pcm = {}
+    inputs = {}
     identities = set()
     lane_cycles = []
     lane_records = []
@@ -252,6 +309,13 @@ def check_manifest(directory: Path, expected_heard_lane=None):
         gpu_bounds = (_uint(lane.get("initial_gpu_blocks"), f"lane {index} initial_gpu_blocks"),
                       _uint(lane.get("final_gpu_blocks"), f"lane {index} final_gpu_blocks"))
         ids.add(_uint(lane.get("processor_id"), f"lane {index} processor_id", minimum=1))
+        if manifest["complete"]:
+            offset, gain = PATHS[index]
+            if _uint(lane.get("path_offset_frames"), f"lane {index} path_offset_frames") != offset or \
+                    type(lane.get("path_gain")) not in (int, float) or lane["path_gain"] != gain:
+                raise EvidenceError(f"lane {index} does not use the recorder's path (offset {offset}, gain {gain})")
+        latency = _uint(lane.get("added_latency_samples", 0), f"lane {index} added_latency_samples")
+        latency_blocks = _ceil_div(latency * 48000, rate * 128)
         if _uint(lane.get("process_id"), f"lane {index} process_id", minimum=1) != process_id:
             raise EvidenceError(f"lane {index} belongs to another process")
         if type(lane.get("window_id")) is not str or not lane["window_id"] or lane["window_id"] != window_id:
@@ -282,6 +346,9 @@ def check_manifest(directory: Path, expected_heard_lane=None):
                 raise EvidenceError(f"lane {index} {direction} payload shape is wrong")
             if frames != expected_frames:
                 raise EvidenceError(f"lane {index} {direction} does not match the window frame count")
+            samples = _floats(pcm, f"lane {index} {direction} payload")
+            if direction == "input":
+                inputs[index] = samples
             if direction == "output":
                 pinned_pcm[index] = pcm
         callbacks = _read_child(directory, lane["callbacks_file"], identities)
@@ -289,9 +356,29 @@ def check_manifest(directory: Path, expected_heard_lane=None):
             raise EvidenceError(f"lane {index} callbacks file does not match its digest")
         cycles, records = _consecutive(callbacks, "outer_index", first_outer, count,
                                        f"lane {index} callbacks", frames=block_size, rate=rate, lane=index, gpu_bounds=gpu_bounds,
-                                       single_rig=lane["single_rig"], complete=manifest["complete"], quanta=quanta)
+                                       single_rig=lane["single_rig"], complete=manifest["complete"], quanta=quanta,
+                                       latency_blocks=latency_blocks)
         lane_cycles.append(cycles)
         lane_records.append(records)
+    if manifest["complete"]:
+        # Lane j plays fixture[n + offset_j] * gain_j. Lane 0 is the fixture itself at unity gain, so every other
+        # lane's input is fixed by lane 0's, frame for frame, in float32. A lane's files cannot be another lane's.
+        for index in range(1, LANES):
+            offset, gain = PATHS[index]
+            usable = (expected_frames - offset) * 2
+            expected = array("f", [value * gain for value in inputs[0][offset * 2:offset * 2 + usable]])
+            if inputs[index][:usable] != expected:
+                raise EvidenceError(f"lane {index} input is not fixture[n + {offset}] * {gain} of lane 0's fixture")
+        if fixture_path is not None:
+            data = _read(Path(fixture_path))
+            if _digest(data) != manifest["fixture_sha256"]:
+                raise EvidenceError("the fixture file is not the one the manifest names")
+            fixture_rate, fixture = _fixture_samples(data)
+            if fixture_rate != rate or len(fixture) // 2 != manifest["fixture_frames"]:
+                raise EvidenceError("the fixture's rate or length differs from the manifest")
+            interleaved = fixture[:expected_frames * 2]
+            if inputs[0] != interleaved:
+                raise EvidenceError("lane 0's input is not the fixture file's samples")
     if len(targets) != 1:
         raise EvidenceError("lane window targets differ")
     if manifest["complete"] and next(iter(targets)) != count:

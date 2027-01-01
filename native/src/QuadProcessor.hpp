@@ -80,7 +80,11 @@ bool finishEvidenceFile(File& file) {
 // Embedded in the Standalone executable and printed by --a2-lanes-support.
 // The release preflight looks for exactly this string in the installed
 // module before it stops blocking the four-instance Standalone tier cells.
-inline constexpr char quadLanesMarker[] = "tone3000.standalone-quad-lanes.v1";
+// The preflight wants the whole literal delimited by NUL bytes, found exactly once. The array itself starts with an
+// explicit NUL, so the delimiter never depends on whatever the linker placed before it; its own terminator is the
+// trailing one. quadLanesMarker points just past the leading NUL and is the same bytes, so there is one copy.
+inline constexpr char quadLanesMarkerStorage[] = "\0tone3000.standalone-quad-lanes.v1";
+inline constexpr const char* quadLanesMarker = quadLanesMarkerStorage + 1;
 
 inline std::uint32_t currentProcessId() noexcept {
 #if defined(_WIN32)
@@ -237,8 +241,12 @@ public:
     const auto entryMachTicks = entryNs ? machTicks() : 0;
     output.clear();
     observe(static_cast<std::uint32_t>(output.num_samples()));
-    if (!lanesReady_.load(std::memory_order_acquire) || input.num_channels() != 2 || output.num_channels() != 2 ||
-        input.num_samples() != output.num_samples() || !input.has_valid_channels()) {
+    // A qualification run never uses the device input (silence replaces it below), so the device's input shape, which
+    // Pulp's Standalone may make mono or even absent, cannot decide whether the callback is usable. Otherwise the
+    // input must be the stereo block the lanes expect.
+    const bool inputUsable = qualified_ || (input.num_channels() == 2 && input.num_samples() == output.num_samples() &&
+                                            input.has_valid_channels());
+    if (!lanesReady_.load(std::memory_order_acquire) || output.num_channels() != 2 || !inputUsable) {
       missCallback();
       return;
     }
@@ -587,7 +595,16 @@ public:
       const auto& last = window.blocks[window.count - 1];
       // Every row, both of its delivery snapshots, and the step from each row to the next.
       bool cycle = false, timing = false, flagged = false, counters = false, gpuBackwards = false, shape = false,
-           rig = false, realtime = false, live = false, rate = false;
+           rig = false, realtime = false, live = false, rate = false, tooEarly = false;
+      const std::uint64_t latencyBlocks =
+          result.sampleRate ? (static_cast<std::uint64_t>(std::max(0, lane.capture->addedLatency)) * 48000u +
+                               static_cast<std::uint64_t>(result.sampleRate) * 128u - 1) /
+                                  (static_cast<std::uint64_t>(result.sampleRate) * 128u)
+                            : 0;
+      const auto ceiling = [&](std::size_t j) -> std::uint64_t {
+        const std::uint64_t rate = result.sampleRate ? result.sampleRate : 1;
+        return ((j + 1) * result.blockFrames * 48000u + rate * 128u - 1) / (rate * 128u) + latencyBlocks + 1;
+      };
       const auto& base = first.before;
       const auto steady = [&](const a2::CallbackWindow::Delivery& d) {
         return d.fallbackBlocks != base.fallbackBlocks || d.dropouts != base.dropouts ||
@@ -614,6 +631,12 @@ public:
         // a row, and any change between one row's after and the next row's before is a contradiction.
         gpuBackwards = gpuBackwards || row.after.gpuBlocks < row.before.gpuBlocks ||
                        (j && row.before.gpuBlocks != window.blocks[j - 1].after.gpuBlocks);
+        // Causality: by callback j the model has been given only j + 1 callbacks of input, so it cannot have delivered
+        // more whole 128-frame quanta than that input holds, plus what its latency had already buffered and one
+        // block of resampler phase. All the window's blocks credited to callback 0 is impossible, however
+        // continuous the counters look.
+        tooEarly = tooEarly || row.after.gpuBlocks < first.before.gpuBlocks ||
+                   row.after.gpuBlocks - first.before.gpuBlocks > ceiling(j);
         shape = shape || row.frames != result.blockFrames;
         rig = rig || row.rigGeneration != first.rigGeneration;
         realtime = realtime || !row.realtime;
@@ -628,6 +651,7 @@ public:
       if (flagged) no(name + "reported a discontinuity or protected audio");
       if (counters) no(name + "delivered a fallback or protected CPU block, or dropped out, at some callback");
       if (gpuBackwards) no(name + "GPU counter went backwards or changed between callbacks");
+      if (tooEarly) no(name + "credits more GPU blocks by some callback than the input given so far allows");
       if (shape) no(name + "window has a callback of another size");
       if (rig) no(name + "window spans more than one rig");
       if (realtime) no(name + "ran a callback that was not realtime");

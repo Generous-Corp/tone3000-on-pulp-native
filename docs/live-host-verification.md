@@ -628,7 +628,7 @@ owner and provide baseline proof only.
 Preflight marks the nine four-instance cells of each tier as `blocked` unless
 the installed Standalone module it pins carries the marker
 `tone3000.standalone-quad-lanes.v1`, which the app embeds only when it can run
-four lanes (`--a2-lanes-support` prints it). Without the marker the explicit
+four lanes (`--a2-lanes-support` prints it). The source holds one copy, stored with an explicit leading NUL, so it is always a whole NUL-delimited string; `tools/release/check_quad_marker.py <Standalone executable>` runs the preflight's own test on the built binary and macOS CI does so. Without the marker the explicit
 Standalone preflight exits 2 with status `blocked`, retains all 18 rows and marks
 the nine one-instance rows `pending`. Both explicit collections then remain
 blocked at 81 usable cells out of 90 each. With the marker, the nine cells are
@@ -727,6 +727,17 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   `after` must not be below its `before`, the next row's `before` must equal this
   row's `after` (a change between callbacks is a contradiction), and the total must
   advance by exactly the window's 128-frame model quanta (`callbacks * block * 48000 / (rate * 128)`).
+  By callback `j` (counting from zero) the model has been given only `j + 1` callbacks of input, so `after - initial`
+  may not exceed `ceil((j + 1) * block * 48000 / (rate * 128))` plus the lane's `added_latency_samples` in quanta plus one
+  block of resampler phase. A trace that credits every block to callback 0 is refused even though its counters are
+  continuous and its total is exact. The native `evaluate()` and `verify_lane_evidence.py` apply the same bound.
+- The raw checker also enforces what the recorder guarantees. A complete capture has exactly the recorder's window
+  (512 callbacks at 48000 and 96000 Hz, 588 at 44100 Hz) of 32, 64 or 128 frame callbacks; a lowercase 64-digit
+  `fixture_sha256`; `fixture_frames` of at least `frames + 3`; each lane's `path_offset_frames` and `path_gain` equal to
+  the recorder's (0/1, 1/-0.75, 2/0.5, 3/-0.25); every input and output sample finite in the WAV and the PCM; and every
+  lane's input equal, frame for frame in float32, to `fixture[n + offset] * gain` of lane 0's input, so one lane's files
+  cannot stand in for another's. `check_manifest(directory, expected_heard_lane, fixture_path)` also compares lane 0's
+  input with the fixture file itself when that path is given, after its digest matches `fixture_sha256`.
   An invalid callback while recording (lanes not ready, a shape mismatch, a lane
   dispatch failure) is counted as missed and ends the capture at that callback, incomplete and short
   of capacity, and every armed lane window is told to take nothing from then on (a stop stamp), so no lane

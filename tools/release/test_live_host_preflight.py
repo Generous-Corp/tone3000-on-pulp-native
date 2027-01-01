@@ -367,7 +367,8 @@ class LiveHostPreflight(unittest.TestCase):
 
     def test_marker_is_the_exact_string_the_app_embeds_and_prints(self):
         header = (Path(__file__).resolve().parents[2] / "native/src/QuadProcessor.hpp").read_text()
-        self.assertIn('inline constexpr char quadLanesMarker[] = "%s";' % preflight.QUAD_LANES_MARKER.decode(), header)
+        self.assertIn('inline constexpr char quadLanesMarkerStorage[] = "\\0%s";' % preflight.QUAD_LANES_MARKER.decode(), header)
+        self.assertIn("quadLanesMarker = quadLanesMarkerStorage + 1;", header)
         main = (Path(__file__).resolve().parents[2] / "native/src/main.cpp").read_text()
         self.assertIn("std::cout << t3k::quadLanesMarker", main)
 
