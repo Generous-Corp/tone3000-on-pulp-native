@@ -744,7 +744,7 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   cannot stand in for another's. `check_manifest(directory, expected_heard_lane, fixture_path)` also compares lane 0's
   input with the fixture file when that path is given, after its digest, rate and length match the manifest; with the file,
   every lane is compared over its whole window against the complete transformed fixture. Every input must carry signal (an
-  all-zero input is refused) and `fixture_frames` may not exceed what the native loader's 256 MiB limit can hold (67,108,864).
+  all-zero input is refused) and `fixture_frames` may not exceed what the native loader's 256 MiB limit can hold (67,108,864). Each lane's `added_latency_samples` must be the integer the A2 delay contract gives at the rate (`A2_ADDED_LATENCY`, 768 at 48 kHz; a test pins it to `verify_live_host_receipt.py`), and a supplied fixture file larger than 268,435,456 bytes is refused as the native loader refuses it.
   An invalid callback while recording (lanes not ready, a shape mismatch, a lane
   dispatch failure) is counted as missed and ends the capture at that callback, incomplete and short
   of capacity, and every armed lane window is told to take nothing from then on (a stop stamp), so no lane

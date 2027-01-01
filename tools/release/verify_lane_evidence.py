@@ -25,6 +25,11 @@ CALLBACK_CAPACITY = {44100: 588, 48000: 512, 96000: 512}
 BLOCK_SIZES = (32, 64, 128)
 # The native loader reads at most 256 MiB (FixtureLoad.hpp) and a stereo frame is at least four bytes.
 MAX_FIXTURE_FRAMES = (256 << 20) // 4
+MAX_FIXTURE_BYTES = 256 << 20  # FixtureLoad.hpp refuses a file larger than this before reading it
+# The A2 stage delay contract of verify_live_host_receipt.py (A2_ADDED_LATENCY): five lead quanta and one adapter
+# quantum, rounded at the host rate. A test pins equality with that module.
+A2_STAGE_DELAY = (5 + 1) * 128
+A2_ADDED_LATENCY = {rate: (A2_STAGE_DELAY * rate + 24000) // 48000 for rate in (44100, 48000, 96000)}
 PATHS = ((0, 1.0), (1, -0.75), (2, 0.5), (3, -0.25))
 
 
@@ -322,6 +327,10 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
                       _uint(lane.get("final_gpu_blocks"), f"lane {index} final_gpu_blocks"))
         ids.add(_uint(lane.get("processor_id"), f"lane {index} processor_id", minimum=1))
         if manifest["complete"]:
+            latency = lane.get("added_latency_samples")
+            if type(latency) is not int or latency != A2_ADDED_LATENCY[rate]:
+                raise EvidenceError(f"lane {index} added_latency_samples must be the integer {A2_ADDED_LATENCY[rate]} "
+                                    f"the A2 delay contract gives at {rate} Hz")
             offset, gain = PATHS[index]
             if _uint(lane.get("path_offset_frames"), f"lane {index} path_offset_frames") != offset or \
                     type(lane.get("path_gain")) not in (int, float) or lane["path_gain"] != gain:
@@ -383,7 +392,11 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
             if inputs[index][:usable] != expected:
                 raise EvidenceError(f"lane {index} input is not fixture[n + {offset}] * {gain} of lane 0's fixture")
         if fixture_path is not None:
+            if Path(fixture_path).stat().st_size > MAX_FIXTURE_BYTES:
+                raise EvidenceError("the fixture file is larger than the 256 MiB the native loader reads")
             data = _read(Path(fixture_path))
+            if len(data) > MAX_FIXTURE_BYTES:
+                raise EvidenceError("the fixture file is larger than the 256 MiB the native loader reads")
             if _digest(data) != manifest["fixture_sha256"]:
                 raise EvidenceError("the fixture file is not the one the manifest names")
             fixture_rate, fixture = _fixture_samples(data)

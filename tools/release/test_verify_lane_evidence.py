@@ -60,7 +60,7 @@ def build(directory, heard=2, callbacks=None, block=128, rate=48000):
     for lane in range(4):
         entry = {"index": lane, "process_id": 1, "processor_id": lane + 1, "window_id": window, "frames": callbacks * block, "channels": 2,
                  "single_rig": True, "window_callbacks": callbacks, "window_target": callbacks, "initial_gpu_blocks": 0, "final_gpu_blocks": quanta,
-                 "path_offset_frames": tool.PATHS[lane][0], "path_gain": tool.PATHS[lane][1], "added_latency_samples": 0,
+                 "path_offset_frames": tool.PATHS[lane][0], "path_gain": tool.PATHS[lane][1], "added_latency_samples": tool.A2_ADDED_LATENCY[rate],
                  "first_outer_index": 0, "last_outer_index": callbacks - 1}
         for direction, pcm in zip(("input", "output"), lane_payloads[lane]):
             (directory / f"lane-{lane}-{direction}.f32le").write_bytes(pcm)
@@ -470,16 +470,6 @@ class LaneEvidence(unittest.TestCase):
                 with self.subTest(rate=rate, block=block, mode=mode), self.assertRaisesRegex(tool.EvidenceError, "pacing"):
                     tool.check_manifest(self.dir, expected_heard_lane=0)
 
-    def test_the_pacing_rule_has_no_latency_allowance(self):
-        build(self.dir, heard=0)
-        steps = self.steps_of(0)
-        data = json.loads((self.dir / "lane-evidence.json").read_text())
-        data["lanes"][0]["added_latency_samples"] = 5 * 128
-        write(self.dir, data)
-        self.set_steps(0, [2] + steps[1:-1] + [0])
-        with self.assertRaisesRegex(tool.EvidenceError, "pacing"):
-            tool.check_manifest(self.dir, expected_heard_lane=0)
-
     def test_a_complete_capture_has_the_recorders_whole_window(self):
         for callbacks in (1, 4, 511, 513):
             build(self.dir, callbacks=callbacks)
@@ -585,12 +575,14 @@ class LaneEvidence(unittest.TestCase):
             fixture = self.fixture_file()
             tool.check_manifest(self.dir, fixture_path=fixture)
             pcm = bytearray((self.dir / f"lane-{lane}-input.f32le").read_bytes())
-            last = struct.unpack("<f", pcm[-4:])[0]
-            pcm[-4:] = struct.pack("<f", last + 0.015625)  # only the final sample, which the shifted prefix never reads
+            # Lane 0: its first sample, which no shifted lane reads, so only lane 0's own comparison with the fixture can
+            # see it. Lanes 1-3: the final sample, which the shifted prefix never reads.
+            where = slice(0, 4) if lane == 0 else slice(-4, None)
+            value = struct.unpack("<f", pcm[where])[0]
+            pcm[where] = struct.pack("<f", value + 0.015625)
             self.repin(lane, "input", bytes(pcm))
             with self.subTest(lane=lane):
-                if lane:
-                    tool.check_manifest(self.dir)  # without the file the unverifiable tail of a shifted lane is not compared
+                tool.check_manifest(self.dir)  # without the file these samples are not compared
                 with self.assertRaisesRegex(tool.EvidenceError, "input is not"):
                     tool.check_manifest(self.dir, fixture_path=fixture)
 
@@ -642,16 +634,65 @@ class LaneEvidence(unittest.TestCase):
                 with self.subTest(rate=rate, block=block, phase=phase):
                     self.assertTrue(tool.check_manifest(self.dir, expected_heard_lane=0)["complete"])
 
-    def test_a_forged_latency_restores_no_bypass(self):
+    def test_the_added_latency_is_the_a2_delay_contract_and_nothing_else(self):
+        import verify_live_host_receipt as receipt
+        self.assertEqual(tool.A2_ADDED_LATENCY, {rate: receipt.A2_ADDED_LATENCY[rate] for rate in (44100, 48000, 96000)})
+        self.assertEqual(tool.A2_ADDED_LATENCY[48000], 768)
+        # Legal 48 kHz / 128 delivery throughout, with no burst: only the declared latency changes.
+        for lane in range(4):
+            for value in (65536, -1, True, False, {}, [], "65536", None, 768.0, 0, 767, 769):
+                build(self.dir)
+                data = json.loads((self.dir / "lane-evidence.json").read_text())
+                data["lanes"][lane]["added_latency_samples"] = value
+                write(self.dir, data)
+                with self.subTest(lane=lane, value=value), self.assertRaisesRegex(tool.EvidenceError, "added_latency_samples"):
+                    tool.check_manifest(self.dir, expected_heard_lane=2)
+            build(self.dir)
+            data = json.loads((self.dir / "lane-evidence.json").read_text())
+            del data["lanes"][lane]["added_latency_samples"]
+            write(self.dir, data)
+            with self.subTest(lane=lane, value="missing"), self.assertRaisesRegex(tool.EvidenceError, "added_latency_samples"):
+                tool.check_manifest(self.dir, expected_heard_lane=2)
+
+    def test_each_rate_has_its_own_added_latency(self):
+        for rate in (44100, 96000):
+            build(self.dir, heard=0, rate=rate)
+            self.assertTrue(tool.check_manifest(self.dir, expected_heard_lane=0)["complete"])
+            data = json.loads((self.dir / "lane-evidence.json").read_text())
+            data["lanes"][3]["added_latency_samples"] = tool.A2_ADDED_LATENCY[48000]
+            write(self.dir, data)
+            with self.subTest(rate=rate), self.assertRaisesRegex(tool.EvidenceError, "added_latency_samples"):
+                tool.check_manifest(self.dir, expected_heard_lane=0)
+
+    def test_the_fixture_file_size_is_capped_like_the_native_loader(self):
+        import tempfile as temp
+        limit = tool.MAX_FIXTURE_BYTES
+        self.assertEqual(limit, 268435456)
+        frames = 512 * 128 + 3
+        pcm = array("f")
+        pcm.frombytes(payloads(512 * 128)[0])
+        body = struct.pack(f"<{frames * 2}h", *[int(value * 32768) for value in pcm])
+        head = b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 2, 48000, 192000, 4, 16) + b"data" + struct.pack("<I", len(body)) + body
+        padding = limit - (12 + len(head) - 4 + 8)
+        self.assertEqual(padding % 2, 0)
+        content = b"RIFF" + struct.pack("<I", 0) + head + b"JUNK" + struct.pack("<I", padding) + bytes(padding)
+        self.assertEqual(len(content), limit)
         build(self.dir)
-        data = json.loads((self.dir / "lane-evidence.json").read_text())
-        for lane in data["lanes"]:
-            lane["added_latency_samples"] = 65536
-        write(self.dir, data)
-        total = self.steps_of(0)
-        self.set_steps(0, [sum(total)] + [0] * (len(total) - 1))
-        with self.assertRaisesRegex(tool.EvidenceError, "pacing"):
-            tool.check_manifest(self.dir, expected_heard_lane=2)
+        folder = Path(temp.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(folder, ignore_errors=True))
+        fixture = folder / "fixture.wav"
+        for size, accepted in ((limit, True), (limit + 1, False)):
+            data = content + bytes(size - limit)
+            fixture.write_bytes(data)
+            manifest = json.loads((self.dir / "lane-evidence.json").read_text())
+            manifest["fixture_sha256"] = sha(data)
+            write(self.dir, manifest)
+            with self.subTest(size=size):
+                if accepted:
+                    self.assertTrue(tool.check_manifest(self.dir, fixture_path=fixture)["complete"])
+                else:
+                    with self.assertRaisesRegex(tool.EvidenceError, "256 MiB"):
+                        tool.check_manifest(self.dir, fixture_path=fixture)
 
     def test_complete_requires_realtime_continuous_callbacks(self):
         for index in range(4):
