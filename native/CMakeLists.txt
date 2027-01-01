@@ -393,6 +393,16 @@ target_link_libraries(tone3000-check-rig-state PRIVATE Tone3000Native::Processor
 add_executable(tone3000-test-multi-instance-lifecycle EXCLUDE_FROM_ALL
     tools/test-tone3000-multi-instance.cpp)
 target_link_libraries(tone3000-test-multi-instance-lifecycle PRIVATE Tone3000Native::Processor)
+add_executable(tone3000-test-a2-lane-audio EXCLUDE_FROM_ALL tools/test-a2-lane-audio.cpp)
+target_compile_features(tone3000-test-a2-lane-audio PRIVATE cxx_std_23)
+target_include_directories(tone3000-test-a2-lane-audio PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(tone3000-test-a2-lane-audio PRIVATE Pulp::format-core)
+
+add_executable(tone3000-test-a2-quad-processor EXCLUDE_FROM_ALL tools/test-a2-quad-processor.cpp)
+target_link_libraries(tone3000-test-a2-quad-processor PRIVATE Tone3000Native::Processor)
+target_include_directories(tone3000-test-a2-quad-processor PRIVATE
+    "${T3K_NAM_SOURCE_ROOT}/NeuralAmpModelerCore/Dependencies/nlohmann")
+
 add_executable(tone3000-test-a2-multi-instance EXCLUDE_FROM_ALL
     tools/test-a2-multi-instance.cpp)
 target_link_libraries(tone3000-test-a2-multi-instance PRIVATE Tone3000Native::Processor)

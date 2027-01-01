@@ -288,8 +288,10 @@ Use one row per independent instance, including for a single instance.
   for each live processor in both its binding and its capture lane. Copy the
   process ID from the observed owner of the loaded module. Preserve the
   processor IDs from the same run through capture. Four open copies with
-  one GPU owner can only prove the ordinary baseline. Keep this cell
-  blocked until the app captures all four processors in the same window.
+  one GPU owner can only prove the ordinary baseline. Start the app with
+  `--a2-lanes 4` to run four independent processors in its one process
+  (see "Four lanes in one Standalone process" below). The cell stays blocked
+  when the installed app lacks that support.
 - `a2_lane_evidence` records `excitation_sha256`, `output_sha256`, `gpu_status`,
   `added_latency_samples`, `fallback_blocks`, `gpu_blocks` and `deadline_met`.
   Use distinct inputs and retain their recordings and the corresponding outputs.
@@ -617,17 +619,210 @@ Each v0.0.5 collection requires all 90 cells across five formats, 44.1, 48
 and 96 kHz, 32, 64 and 128 frames, with one and four instances. No blocked
 cell can be skipped or replaced with a baseline receipt.
 
-**Explicit Standalone tiers.** Before collection, preflight marks the nine
-four-instance cells in each of `A2Lite` and `A2Full` as `blocked`. Each
-requires four independent GPU processors in one app process, with one active
-A2 stage per processor and uninterrupted GPU delivery on every lane. Four
-stages in series cannot qualify. The current app cannot provide that setup.
-Four application copies have only one GPU owner and provide baseline proof only.
+**Explicit Standalone tiers.** Each four-instance cell in `A2Lite` and
+`A2Full` requires four independent GPU processors in one app process, with one
+active A2 stage per processor and uninterrupted GPU delivery on every lane.
+Four stages in series cannot qualify. Four application copies have only one GPU
+owner and provide baseline proof only.
 
-With valid inputs the explicit Standalone preflight exits 2 with status
-`blocked` and retains all 18 rows. The nine one-instance rows remain
-`pending` and can be collected independently with their own tier captures.
-Both explicit collections remain blocked at 81 usable cells out of 90 each.
+Preflight marks the nine four-instance cells of each tier as `blocked` unless
+the installed Standalone module it pins carries the marker
+`tone3000.standalone-quad-lanes.v1`, which the app embeds only when it can run
+four lanes (`--a2-lanes-support` prints it). The source holds one copy, stored with an explicit leading NUL, so it is always a whole NUL-delimited string; `tools/release/check_quad_marker.py <Standalone executable>` runs the preflight's own test on the built binary and macOS CI does so. Without the marker the explicit
+Standalone preflight exits 2 with status `blocked`, retains all 18 rows and marks
+the nine one-instance rows `pending`. Both explicit collections then remain
+blocked at 81 usable cells out of 90 each. With the marker, the nine cells are
+`pending`, the report carries `standalone_four_lane`, and the preflight
+checklist tells the operator to start the app with the complete per-tier arguments given on each four-instance row, replacing the quoted model, fixture, fixture digest and evidence directory placeholders; one-instance rows carry no such arguments. The marker
+only says the app can host four lanes. The receipt verifier still requires a
+positive `process_id` equal to the loaded module's, and a distinct positive
+`processor_id` for each lane, in the binding and in the capture lane.
+
+### Four lanes in one Standalone process
+
+The default Standalone is unchanged: one processor, CPU, the same Login and
+Logout. Four lanes are an explicit opt-in so that a tester starts them on
+purpose:
+
+```
+TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
+```
+
+- `--a2-lanes` accepts only `1` (the default) or `4`. Any other count is refused.
+- Every lane is a distinct processor with its own parameters, histories and A2
+  stage. `--model` and `--cabinet` load into every lane. `--lane-model N=file`
+  and `--lane-cabinet N=file` override one lane. `--a2-tier lite|full` selects
+  the tier in every lane. `--a2-gpu on|off` sets the GPU request in every lane.
+- The four lanes share the one process and so the one A2 GPU owner.
+- Ordinary four-lane mode receives device input. With `--a2-lane-fixture`, every
+  lane receives silence from the first callback, including warmup and the armed
+  interval, and again after recording ends or fixture loading fails. Device audio
+  never enters the lane histories or GPU pipeline. During recording, each lane
+  receives its own deterministic fixture path (offset and gain per lane, see
+  `native/src/A2LaneAudio.hpp`). Qualification is configured before the first
+  prepare and cannot be enabled or disabled later on the same processor. The
+  manual production GPU-capture API requires the same launch-time isolation.
+- Lane outputs are never mixed. The device hears one lane, the heard lane,
+  lane 0 unless `--a2-heard-lane N` says otherwise. The editor is bound to the
+  heard lane, so its controls, model picker and Audio Stats describe that lane
+  only. The other lanes are silent at the device and are configured from the
+  command line.
+- `--a2-lane-fixture <WAV at the device rate, stereo> --a2-lane-evidence <directory>
+  [--a2-lane-fixture-sha256 <hex>] [--a2-lane-warmup <seconds>]` starts a worker
+  that the lane processor owns. It starts after audio is prepared, waits for the
+  device's callbacks, loads the fixture, records one window of all four lanes
+  after the warmup, and writes the evidence into a new directory. An existing
+  evidence directory is refused, including after an audio restart; choose a new
+  destination for each capture. A failed write may leave a partial directory,
+  which is also never reused. The worker is joined before audio is
+  released or the processor is destroyed. The capture is sized from the callback
+  size the device actually delivers, not from the prepare maximum (Pulp prepares
+  for at least 4096 frames). It is refused, with the reason printed, when that
+  size is not 32, 64 or 128 frames or varies, when the fixture's rate differs from
+  the device's, or when the four lanes are not all on the A2 GPU with one model
+  block each.
+- Four-lane mode never restores or saves the plug-in state that the ordinary
+  Standalone keeps, so a session starts from its launch options and cannot
+  overwrite the ordinary app's saved model, tier or GPU setting.
+- The evidence directory holds `lane-evidence.json`, per lane input and output
+  32-bit float stereo WAVs, and raw per-callback rows as JSONL with no filtering
+  or aggregation: `callback-entry.jsonl` (the app's own observation of every
+  callback) and `lane-N-callbacks.jsonl` (each lane's own window row: start and
+  end clock readings, host time, position, rig generation, frame count,
+  realtime and discontinuity flags, and before and after delivery counters for
+  GPU blocks, fallback blocks, dropouts, protected CPU blocks, live and
+  protected audio). `lane-evidence.json` carries the SHA-256 of each file, the
+  app `process_id`, each lane's `processor_id`, and `complete`,
+  `recorder_valid`, `windows_aligned` and `incomplete_reasons`.
+- Clock domain. `observed_entry_steady_ns` is `std::chrono::steady_clock` in
+  nanoseconds, read once at the start of the wrapper's `process()` (CLOCK_UPTIME_RAW
+  on macOS), and `observed_entry_mach_ticks` is `mach_absolute_time` read in the
+  same callback. The evidence records the `mach_timebase_info` numerator and
+  denominator, so nanoseconds = ticks * numer / denom. These are observed entry
+  times, never scheduled starts: the schedule and deadlines belong to the capture
+  producer. The shared entry stamp gates all four lane windows and the recorder so
+  they begin at the same callback, and it is each row's `cycle_ns`, the identity of
+  the outer cycle bound to all four lanes. It is never a lane's start. Each lane's
+  rows (`lane-N-callbacks.jsonl`) carry `lane`, `outer_index`, `cycle_ns`, the
+  lane's own `start_ns` and `end_ns` (its own `steady_clock` readings at the entry
+  and exit of its `process()`), `since_cycle_entry_ns` (= `start_ns - cycle_ns`, the time since the observed cycle entry; it is not a scheduled delay and must never be copied into a live `start_delay_ns` field), the
+  same instants in `mach_absolute_time` ticks and nanoseconds (wide-integer
+  conversion with the timebase cached off the audio thread), raw `host_time_ns`
+  and `position` with their own validity bits, discontinuity, rig generation, and
+  `schedule_valid: false` (no schedule is claimed). `callback-entry.jsonl` adds
+  the outer exit, read after lane dispatch and the output copy.
+- Host time. The Pulp 1.333.0 Standalone supplies no host time, so `host_time_ns`
+  and `host_time_valid` are recorded exactly as given (0 and false) and are never
+  used as evidence or to decide `complete`.
+- `complete` is true only when the recorder saw every callback valid, no callback
+  was missed while recording, every lane's window is exactly the recorded
+  callbacks (each row's `cycle_ns` equals that callback's entry), and for every
+  row of every lane: a start not before its cycle, an end after its start and
+  not after the outer exit, realtime, live before and after, the exact sample
+  rate and block size, one rig, and no discontinuity or protected audio. Fallback,
+  protected-CPU and dropout counters must equal their first value in every
+  before and after snapshot, so a rise that is reset before the next callback
+  still fails. GPU blocks advance only inside a callback (the audible delivery
+  counter is credited by the process path, not by the worker), so each row's
+  `after` must not be below its `before`, the next row's `before` must equal this
+  row's `after` (a change between callbacks is a contradiction), and the total must
+  advance by exactly the window's 128-frame model quanta (`callbacks * block * 48000 / (rate * 128)`).
+  The counter is the SDK's callback-side selected-output counter, and its pacing is the producer's continuous-phase rule
+  (`produce_live_a2_capture.py validate_raw`): with `num = block * 48000` and `den = rate * 128`, every callback's step
+  is `floor(num/den)` or `ceil(num/den)`, and with `delivered` the blocks since the window start, `phase_low =
+  max(phase_low, delivered*den - (i+1)*num)` must stay below `phase_high = min(phase_high, (delivered+1)*den -
+  (i+1)*num)` (starting at 0 and `den`). The causal lead changes which input produced an output, not how many quanta a
+  callback selects, so there is no latency allowance or slack: "2 then 0", every block credited to callback 0, and
+  sorted or bursty legal steps are all refused, as is `0,1,1,0` at 48 kHz / 64 frames, whose prefixes are each in bounds. One
+  initial phase `p` in `[0, den)` must give `delivered(k) = floor((p + k*num)/den)`; the native `evaluate()` calls
+  `a2::advanceContinuousPhase` (`A2CallbackTiming.hpp`, the schedule's own helper) and `verify_lane_evidence.py` mirrors it.
+- The raw checker also enforces what the recorder guarantees. A complete capture has exactly the recorder's window
+  (512 callbacks at 48000 and 96000 Hz, 588 at 44100 Hz) of 32, 64 or 128 frame callbacks; a lowercase 64-digit
+  `fixture_sha256`; `fixture_frames` of at least `frames + 3`; each lane's `path_offset_frames` and `path_gain` equal to
+  the recorder's (0/1, 1/-0.75, 2/0.5, 3/-0.25); every input and output sample finite in the WAV and the PCM; and every
+  lane's input equal, frame for frame in float32, to `fixture[n + offset] * gain` of lane 0's input, so one lane's files
+  cannot stand in for another's. `check_manifest(directory, expected_heard_lane, fixture_path)` also compares lane 0's
+  input with the fixture file when that path is given, after its digest, rate and length match the manifest; with the file,
+  every lane is compared over its whole window against the complete transformed fixture. Every input must carry signal (an
+  all-zero input is refused) and `fixture_frames` may not exceed what the native loader's 256 MiB limit can hold (67,108,864). Each lane's `added_latency_samples` must be the integer the A2 delay contract gives at the rate (`A2_ADDED_LATENCY`, 768 at 48 kHz; a test pins it to `verify_live_host_receipt.py`), and a supplied fixture file is read as the native loader reads it: one observed size that is nonzero and at most 268,435,456 bytes, then exactly that many bytes with nothing after them; a file that grew or shrank while it was read is refused before it is hashed. Every evidence file is read the same way through `read_exact_bounded(fd, limit, role)` (observed size within the limit, at most size + 1 bytes read, length equal to the size; the error names only the role). Mach readings must be unsigned 64-bit and the timebase fraction unsigned 32-bit, and diagnostics for missing inputs name a role, never a path. Every whole-number field is checked against a native width (unsigned 64-bit unless narrower, for example the 32-bit timebase), and no error message echoes a supplied value: it names the field only. The checker reads no signed native field (host time, position), so it has no int64 check. Process and processor ids, the sample rate, block size and per-callback frames are unsigned 32-bit, and every converted Mach reading (`ticks * numer // denom`) must fit unsigned 64-bit nanoseconds. The size of a fixture is observed once (`read_exact_bounded(..., minimum=1)`); a tick key that is present must be an unsigned integer whatever it holds (only an absent key or an integer zero says no Mach clock was recorded); a Mach lane needs a positive duration; and a heard-lane argument other than the text 0, 1, 2 or 3 is a fixed message with exit 2, whatever its length.
+  An invalid callback while recording (lanes not ready, a shape mismatch, a lane
+  dispatch failure) is counted as missed and ends the capture at that callback, incomplete and short
+  of capacity, and every armed lane window is told to take nothing from then on (a stop stamp), so no lane
+  keeps recording later callbacks. Any failure makes
+  it false, and `incomplete_reasons` names each cause. Nothing is patched up or
+  retried.
+- **`lane-evidence.json` manifest (schema `tone3000.standalone-lane-evidence.v1`).**
+  Raw app-side facts, not an approval. Every file below belongs to the same captured
+  window, named by `window_id` (string, `w-<process_id>-<sample_rate>-<first cycle_ns>-<last cycle_ns>`).
+  Top level: `process_id` (uint), `sample_rate` (uint), `block_size` (uint),
+  `fixture_sha256` (string), `fixture_frames` (uint), `callback_count` (uint),
+  `window_id` (string), `heard_lane_index` (uint 0-3: the lane the device copy used),
+  `launch_heard_lane_index` (uint: `--a2-heard-lane` as given, default 0),
+  `observed_heard_lane_mask` (uint: bit n set when lane n's output was copied to the device during
+  the window; it must equal `1 << launch_heard_lane_index`, else the capture is incomplete),
+  `heard_lane_fixed` (bool true: set at launch, no runtime switching),
+  `heard_output_f32le_file` and `heard_output_f32le_sha256` (strings: the heard lane's output
+  payload, equal to that lane's `output_f32le_*`; this is the window's rendered output a
+  producer compares with `mix_sha256`/`rendered_output_sha256`), `first_outer_index` (uint, 0), `last_outer_index` (uint,
+  `callback_count - 1`), `first_cycle_ns`/`last_cycle_ns` (uint), `complete` (bool),
+  `recorder_valid` (bool), `windows_aligned` (bool), `incomplete_reasons` (array of
+  string), `callback_entry_file` (string) and `callback_entry_sha256` (string, of
+  `callback-entry.jsonl`), and `lanes` (array of four). Each lane object:
+  `index` (uint 0-3), `processor_id` (uint, positive, distinct), `process_id` (uint),
+  `window_id`, `first_outer_index`, `last_outer_index`, `channels` (uint 2), `frames` (uint),
+  `input_wav_file`/`input_wav_sha256`, `input_f32le_file`/`input_f32le_sha256`/
+  `input_f32le_frames`/`input_f32le_channels`, the same four with `output_`, and
+  `callbacks_file`/`callbacks_sha256` (`lane-N-callbacks.jsonl`, whose rows carry `lane` and
+  `outer_index`). The `.f32le` file is the bare interleaved little-endian float32 payload, with no
+  header, and is byte-for-byte the data chunk of the same-named `.wav`. The digests are of file
+  bytes. `fixture_sha256` is the digest of the fixture file the app loaded. Every row of
+  `callback-entry.jsonl` also carries `heard_lane_index`. For the 0.0.5 explicit four-processor
+  Standalone release cells the heard lane is fixed at 0 (`--a2-heard-lane 0`, the launch command the
+  preflight emits), and the verifier requires `rendered_output_sha256` to equal lane 0's
+  `output_sha256`; a nonzero heard lane is a diagnostic mode only.
+  `tools/release/verify_lane_evidence.py <evidence dir> [expected heard lane]` (or
+  `check_manifest(dir, expected_heard_lane)`) re-hashes every file, checks each payload equals
+  its WAV's data chunk, and that the heard lane agrees in the manifest, the pinned output and
+  every entry row. Passing the lane the producer asked for is what defeats a manifest and entry
+  file repinned consistently to another lane. It also requires the canonical lane-specific
+  file names (`lane-N-input.wav`, `-input.f32le`, `-output.wav`, `-output.f32le`, `-callbacks.jsonl`), so one
+  lane's file cannot stand in for another's, and outer indices that run `first_outer_index` to
+  `last_outer_index` exactly once each, in order, in the entry file and every lane's callbacks file. It checks raw agreement only.
+- **Fixture provenance is frozen at preparation.** `fixture_sha256`, `fixture_frames` and
+  `fixture_path` are copied when the capture is prepared and only that copy is reported. Replacing
+  the fixture after preparation retires the prepared recorder (nothing arms until it is prepared
+  again), and replacing it after a capture finished, before it is taken, is refused.
+- **Open gate: no real GPU delivery yet.** Every row of successful A2 GPU delivery in this
+  repository's tests is synthetic. The timing, counter and continuity rules are proven against
+  constructed rows and the headless CPU path only. A real four-lane GPU run has not been done, and
+  nothing here is evidence of one.
+- **Loading the fixture.** The file is read once into one byte buffer whose size
+  was checked, that buffer is hashed, and the same buffer is decoded (stereo PCM
+  16/24/32 or float32, at the device rate). A wrong pin, another rate, a
+  truncated or mono file, or a file replaced between pin and load is refused.
+  The release pin (`--a2-lane-fixture-sha256`) is the SHA-256 of the selected
+  derived WAV, never the hash of the JSON record.
+- **Fixture chain for 44.1 and 96 kHz.** The preflight pins one 48 kHz stereo
+  fixture, and the capture refuses a fixture at another rate than the device.
+  `tools/release/derive_live_fixture.py derive --source <pinned.wav> --out-dir <dir>
+  --record <record.json>` converts the pinned file (refused unless its SHA-256 is
+  the pinned one, and unless it is stereo 48 kHz) with a fixed Kaiser-windowed-sinc
+  polyphase resampler (16 zero crossings each side, beta 8.6, float32 stereo WAV
+  out) and writes `fixture-44100.wav`, `fixture-96000.wav` and a record with the
+  original's path, SHA-256, rate and frames, the method and its parameters, and
+  each derived file's SHA-256, rate and frames. The record has no clock and the
+  output is byte-reproducible. `verify --record ... --out-dir ... [--source ...
+  --rebuild]` refuses any file that differs from its record and, with `--rebuild`,
+  any file that the method does not derive from the source. Start the app with
+  the derived file and `--a2-lane-fixture-sha256 <selected WAV sha256>`, which refuses a
+  different file. `lane-evidence.json` then carries `fixture_sha256` (the bytes
+  the app loaded), `fixture_frames`, and per lane `path_offset_frames`,
+  `path_gain` and `input_wav_sha256`/`input_f32le_sha256`, so a reviewer chains original, derived fixture
+  and each lane's input. Lane input is `fixture[n + offset] * gain`.
+- This is raw app-side evidence. It is not a `tone3000.live-a2-capture.v1`
+  record: the host schedule (`scheduled_start_ns`, deadlines) and the
+  receipt's observations are still supplied independently, and the verifier's
+  checks are unchanged.
 
 **DAW formats.** For baseline and both explicit tiers, every instance must
 run A2 on the GPU. Use four independent processors in one host process for
