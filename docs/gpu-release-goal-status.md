@@ -4,7 +4,10 @@
 
 The [current product source](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/f476168535e338b0d624845b0cec4ae95c1a4986/native/src/A2Host.hpp#L163-L207)
 calls the SDK calibration reader when the provider API is enabled and the
-target has an approved record with matching bytes. An absent approval or
+target has an approved record with matching bytes. Preparation checks prior
+failures first. For example, MacBookPro18,4 on build 26C62 retains its
+[recorded tier refusal](a2-measured-timing-input-schema.md). If preparation
+reaches the approval and resource checks, an absent approval or missing
 resource returns `no_record` before the reader runs. Successful parsing
 still requires matching measured timing and successful GPU preparation.
 
@@ -23,7 +26,8 @@ They exercise validator behavior, including rejection of contradictory vendor
 output. The [transcript](release-evidence/receipts/v005-sign-only-policy-20270101.log)
 is 572 bytes, SHA-256
 `b7d218cf67921f28fef20f86b1030036dec361b603ab84508f67aa0e9fa3a4ab`.
-The corrected installer still needs its own verified PACE signature.
+Verify the PACE signature on the staged AAX bundle and again on the
+expanded package payload. Sign the installer with Developer ID Installer.
 
 ## 2027-01-01 benchmark verdict diagnostics repaired
 
