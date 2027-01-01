@@ -13,10 +13,12 @@ REQUIRED = (
     "TONE3000 starts on the CPU. We recommend keeping it on the CPU.",
     "A2 on the GPU is experimental and off by default. Its performance has not been fully tested or tuned. "
     "Audio can drop out on a busy computer.",
+    "A2 on the GPU is available on M3 Ultra (Lite and Full) and M5 Max (Lite only), "
+    "each on the macOS build it was measured on, at the buffer settings that passed. "
+    "Everything else plays on the CPU. That includes A2 Full on M5 Max, "
+    "where GPU results varied between tests.",
     "A2 on the GPU works only on Macs it was measured on. "
-    "This preview includes measurements for M3 Ultra and M5 Max systems. "
-    "The Mac model and macOS build must match. A macOS update turns it off until it is measured again. "
-    "If your model, audio settings or delay aren't supported, A2 runs on the CPU.",
+    "A macOS update turns it off until it is measured again.",
     "To try the GPU, use the GPU toggle on the main screen. Switch it off to return to the CPU.",
 )
 DELAY = ("In Settings, open Experimental GPU to change GPU delay. Safer is the default. "

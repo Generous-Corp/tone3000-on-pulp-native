@@ -710,10 +710,12 @@ class PreviewPublication(unittest.TestCase):
     REQUIRED = ("TONE3000 starts on the CPU. We recommend keeping it on the CPU.\n\n"
                 "A2 on the GPU is experimental and off by default. Its performance has not been fully tested or tuned. "
                 "Audio can drop out on a busy computer.\n\n"
+                "A2 on the GPU is available on M3 Ultra (Lite and Full) and M5 Max (Lite only), "
+                "each on the macOS build it was measured on, at the buffer settings that passed. "
+                "Everything else plays on the CPU. That includes A2 Full on M5 Max, "
+                "where GPU results varied between tests.\n\n"
                 "A2 on the GPU works only on Macs it was measured on. "
-                "This preview includes measurements for M3 Ultra and M5 Max systems. "
-                "The Mac model and macOS build must match. A macOS update turns it off until it is measured again. "
-                "If your model, audio settings or delay aren't supported, A2 runs on the CPU.\n\n"
+                "A macOS update turns it off until it is measured again.\n\n"
                 "To try the GPU, use the GPU toggle on the main screen. Switch it off to return to the CPU.")
     DELAY = ("In Settings, open Experimental GPU to change GPU delay. Safer is the default. "
              "Lower gives the GPU less time to finish each block. "
@@ -855,6 +857,22 @@ class PreviewPublication(unittest.TestCase):
             with self.subTest(asset=asset), patch.dict(self.files, {asset: original[:-1]}), \
                     patch.object(installer, "stream_sha256",
                                  side_effect=[hashlib.sha256(data).hexdigest() for data in originals.values()]):
+                self.publish(reject=True)
+
+    def test_preview_notes_require_measured_tiers_build_and_buffer_limits(self):
+        changes = (
+            ("M3 Ultra (Lite and Full)", "M3 Ultra"),
+            ("M5 Max (Lite only)", "M5 Max (Lite and Full)"),
+            ("each on the macOS build it was measured on", "on every macOS build"),
+            ("at the buffer settings that passed", "at any buffer size"),
+            ("Everything else plays on the CPU.", ""),
+            ("That includes A2 Full on M5 Max, where GPU results varied between tests.", ""),
+            ("where GPU results varied between tests", "where GPU timing passed"),
+        )
+        for original, replacement in changes:
+            with self.subTest(original=original):
+                self.assertEqual(self.REQUIRED.count(original), 1)
+                self.release["body"] = self.REQUIRED.replace(original, replacement)
                 self.publish(reject=True)
 
     def test_preview_no_unreviewed_public_claims(self):
