@@ -1,0 +1,358 @@
+#include "src/QuadLaunch.hpp"
+#include "src/QuadProcessor.hpp"
+#include "A2Fixture.hpp"
+
+#include <pulp/format/headless.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+using Host = pulp::format::HeadlessHost;
+constexpr std::size_t lanes = 4;
+constexpr int rate = 48000;
+constexpr int block = 128;
+
+int failures = 0;
+void check(bool condition, const std::string& message) {
+  if (!condition) {
+    ++failures;
+    std::cerr << "FAIL: " << message << '\n';
+  }
+}
+
+std::unique_ptr<pulp::format::Processor> createQuad() { return std::make_unique<t3k::QuadProcessor>(); }
+std::unique_ptr<pulp::format::Processor> createQuadHeardTwo() {
+  return std::make_unique<t3k::QuadProcessor>(t3k::QuadProcessor::Options{2});
+}
+std::unique_ptr<pulp::format::Processor> createSingle() { return std::make_unique<t3k::Processor>(std::string{}); }
+
+t3k::QuadProcessor& quadOf(Host& host) { return static_cast<t3k::QuadProcessor&>(*host.processor()); }
+
+// Four deliberately different lane models, so isolation is observable.
+std::array<std::vector<std::uint8_t>, lanes> laneModels() {
+  return {t3k::fixtures::a2SignalBytes(), t3k::fixtures::a2SignalBytes(0.0f, 1.0f, 1.0f),
+          t3k::fixtures::a2SignalBytes(0.25f, 1.0f, 1.5f), t3k::fixtures::a2SignalBytes(0.25f, 1.0f, 0.5f)};
+}
+
+void seed(t3k::Processor& processor, const std::vector<std::uint8_t>& bytes, bool full) {
+  processor.loadCatalogAsset(bytes, true, false);
+  auto options = processor.blockTierOptions(0);
+  auto settings = processor.blockSettings(0);
+  if (!options || !settings) throw std::runtime_error("lane model did not load");
+  settings->modelSize = options->sizeFor(full);
+  if (!processor.setBlockSettings(0, *settings)) throw std::runtime_error("lane tier did not select");
+}
+
+std::vector<float> stimulus(std::size_t blockIndex) {
+  std::vector<float> values(static_cast<std::size_t>(block) * 2);
+  for (std::size_t frame = 0; frame < block; ++frame) {
+    const auto phase = static_cast<float>(blockIndex * block + frame) * 0.011f;
+    values[frame * 2] = 0.2f * std::sin(phase);
+    values[frame * 2 + 1] = 0.15f * std::cos(phase * 1.3f);
+  }
+  return values;
+}
+
+struct Blocks {
+  std::array<std::vector<float>, lanes> lane;
+  std::vector<float> device;
+};
+
+// Drive the whole wrapper through the host and keep every lane's own output.
+Blocks run(Host& host, std::size_t blocks, std::size_t firstBlock = 0) {
+  auto& quad = quadOf(host);
+  Blocks out;
+  for (std::size_t b = 0; b < blocks; ++b) {
+    const auto in = stimulus(firstBlock + b);
+    pulp::audio::Buffer<float> source(2, block), destination(2, block);
+    for (std::size_t frame = 0; frame < block; ++frame) {
+      source.channel(0)[frame] = in[frame * 2];
+      source.channel(1)[frame] = in[frame * 2 + 1];
+    }
+    auto view = destination.view();
+    host.process(view, std::as_const(source).view());
+    for (std::size_t frame = 0; frame < block; ++frame)
+      for (std::size_t channel = 0; channel < 2; ++channel) {
+        out.device.push_back(destination.channel(channel)[frame]);
+        for (std::size_t i = 0; i < lanes; ++i) {
+          const auto lane = quad.laneOutput(i);
+          out.lane[i].push_back(lane.num_channels() == 2 ? lane.channel_ptr(channel)[frame] : 12345.0f);
+        }
+      }
+  }
+  return out;
+}
+
+std::vector<float> isolated(const std::vector<std::uint8_t>& bytes, bool full, std::size_t blocks,
+                            std::size_t firstBlock = 0) {
+  Host host(createSingle);
+  seed(static_cast<t3k::Processor&>(*host.processor()), bytes, full);
+  host.prepare(rate, block, 2, 2);
+  std::vector<float> out;
+  for (std::size_t b = 0; b < firstBlock + blocks; ++b) {
+    const auto in = stimulus(b);
+    pulp::audio::Buffer<float> source(2, block), destination(2, block);
+    for (std::size_t frame = 0; frame < block; ++frame) {
+      source.channel(0)[frame] = in[frame * 2];
+      source.channel(1)[frame] = in[frame * 2 + 1];
+    }
+    auto view = destination.view();
+    host.process(view, std::as_const(source).view());
+    if (b >= firstBlock)
+      for (std::size_t frame = 0; frame < block; ++frame)
+        for (std::size_t channel = 0; channel < 2; ++channel) out.push_back(destination.channel(channel)[frame]);
+  }
+  return out;
+}
+
+float peak(const std::vector<float>& a, const std::vector<float>& b) {
+  if (a.size() != b.size() || a.empty()) return 1e9f;
+  float worst = 0;
+  for (std::size_t i = 0; i < a.size(); ++i) worst = std::max(worst, std::abs(a[i] - b[i]));
+  return worst;
+}
+
+std::unique_ptr<Host> makeQuad(bool seedLanes = true) {
+  auto host = std::make_unique<Host>(createQuad);
+  if (seedLanes) {
+    const auto models = laneModels();
+    for (std::size_t i = 0; i < lanes; ++i) seed(quadOf(*host).lane(i), models[i], i % 2 == 1);
+  }
+  host->prepare(rate, block, 2, 2);
+  return host;
+}
+
+void checkLaunch() {
+  using t3k::parseLaunch;
+  const auto parse = [](std::vector<std::string_view> args) { return parseLaunch(args); };
+  const auto def = parse({});
+  check(def.error.empty() && !def.quad() && def.lanes == 1 && !def.gpu && !def.fullTier, "default launch must stay one lane, CPU");
+  const auto plain = parse({"--model", "a.nam", "--cabinet", "b.wav"});
+  check(plain.error.empty() && !plain.quad() && plain.model == "a.nam" && plain.cabinet == "b.wav",
+        "the existing model and cabinet options must parse unchanged");
+  check(parse({"--upstream"}).upstream, "--upstream must stay");
+  check(parse({"--a2-lanes-support"}).lanesSupport, "--a2-lanes-support must parse");
+  check(parse({"--a2-lanes", "4"}).quad(), "--a2-lanes 4 opts in");
+  check(!parse({"--a2-lanes", "1"}).quad() && parse({"--a2-lanes", "1"}).error.empty(), "--a2-lanes 1 is the default");
+  for (const char* bad : {"0", "2", "3", "5", "8", "04", "four", "-4", ""})
+    check(!parse({"--a2-lanes", bad}).error.empty(), std::string("lane count ") + bad + " must be refused");
+  check(!parse({"--a2-lanes", "4", "--a2-lanes", "4"}).error.empty(), "a repeated --a2-lanes is refused");
+  check(!parse({"--a2-gpu", "on"}).error.empty(), "a four-lane option alone is refused");
+  check(!parse({"--a2-tier", "full"}).error.empty(), "a tier without four lanes is refused");
+  check(!parse({"--a2-lanes"}).error.empty(), "a missing value is refused");
+  check(!parse({"--a2-lanes", "4", "--a2-heard-lane", "4"}).error.empty(), "heard lane 4 is refused");
+  check(!parse({"--a2-lanes", "4", "--lane-model", "7=x.nam"}).error.empty(), "lane 7 is refused");
+  check(!parse({"--a2-lanes", "4", "--lane-model", "x.nam"}).error.empty(), "a lane model needs a lane");
+  check(!parse({"--a2-lanes", "4", "--a2-lane-fixture", "f.wav"}).error.empty(), "fixture without evidence directory is refused");
+  const auto full = parse({"--a2-lanes", "4", "--a2-heard-lane", "2", "--lane-model", "1=m.nam", "--a2-gpu", "on",
+                           "--a2-tier", "full", "--a2-lane-fixture", "f.wav", "--a2-lane-evidence", "out"});
+  check(full.error.empty() && full.heardLane == 2 && full.laneModel[1] == "m.nam" && full.gpu && *full.gpu &&
+            full.fullTier && *full.fullTier && full.fixture == "f.wav" && full.evidenceDirectory == "out",
+        "a full four-lane command line must parse");
+}
+
+void checkIdentity() {
+  auto first = makeQuad(false);
+  auto second = makeQuad(false);
+  std::set<std::uint32_t> ids;
+  for (auto* host : {first.get(), second.get()})
+    for (std::size_t i = 0; i < lanes; ++i) ids.insert(quadOf(*host).processorId(i));
+  check(ids.size() == 2 * lanes && *ids.begin() > 0, "processor IDs must be positive and distinct across lanes and instances");
+  const auto before = quadOf(*first).processorId(2);
+  first->release();
+  first->prepare(rate, block, 2, 2);
+  check(quadOf(*first).processorId(2) == before, "a processor ID must survive release and prepare");
+  check(quadOf(*first).processorId(4) == 0, "no ID for a fifth lane");
+  check(t3k::QuadProcessor::processId() > 0 && t3k::QuadProcessor::processId() == t3k::currentProcessId(),
+        "the app process ID must be positive");
+  std::set<const t3k::Processor*> objects;
+  for (std::size_t i = 0; i < lanes; ++i) objects.insert(&quadOf(*first).lane(i));
+  check(objects.size() == lanes, "four distinct processor objects");
+}
+
+void checkIsolation() {
+  constexpr std::size_t blocks = 96;
+  const auto models = laneModels();
+  auto host = makeQuad();
+  const auto quad = run(*host, blocks);
+  for (std::size_t i = 0; i < lanes; ++i) {
+    const auto alone = isolated(models[i], i % 2 == 1, blocks);
+    check(peak(quad.lane[i], alone) <= 1e-6f, "lane " + std::to_string(i) + " differs from the same processor run alone");
+  }
+  std::size_t distinct = 0;
+  for (std::size_t i = 0; i < lanes; ++i)
+    for (std::size_t j = i + 1; j < lanes; ++j) {
+      const bool apart = peak(quad.lane[i], quad.lane[j]) > 1e-4f;
+      distinct += apart;
+      if (!apart) std::cerr << "lanes " << i << " and " << j << " are equal\n";
+    }
+  check(distinct == 6, "lanes with different models and tiers must give different outputs");
+  check(peak(quad.device, quad.lane[0]) == 0.0f, "the device must hear exactly the heard lane, lane 0 by default");
+
+  Host other(createQuadHeardTwo);
+  for (std::size_t i = 0; i < lanes; ++i) seed(quadOf(other).lane(i), models[i], i % 2 == 1);
+  other.prepare(rate, block, 2, 2);
+  const auto heard = run(other, 8);
+  check(peak(heard.device, heard.lane[2]) == 0.0f && peak(heard.device, heard.lane[0]) > 1e-4f,
+        "the device must hear exactly lane 2 when lane 2 is the heard lane");
+}
+
+void checkStateIsolation() {
+  constexpr std::size_t blocks = 64;
+  auto base = makeQuad();
+  const auto reference = run(*base, blocks);
+  auto changed = makeQuad();
+  // Change one parameter of lane 3 only, in that lane's own store.
+  quadOf(*changed).lane(3).state().set_value(t3k::outputLevelId, 0.05f);
+  const auto result = run(*changed, blocks);
+  for (std::size_t i = 0; i < 3; ++i)
+    check(peak(result.lane[i], reference.lane[i]) == 0.0f, "a change to lane 3 moved lane " + std::to_string(i));
+  check(peak(result.lane[3], reference.lane[3]) > 1e-4f, "a change to lane 3 must change lane 3");
+  // The heard lane's parameter lives in the host's own store.
+  auto heardChange = makeQuad();
+  heardChange->state().set_value(t3k::outputLevelId, 0.05f);
+  const auto heard = run(*heardChange, blocks);
+  check(peak(heard.lane[0], reference.lane[0]) > 1e-4f && peak(heard.lane[1], reference.lane[1]) == 0.0f &&
+            peak(heard.lane[2], reference.lane[2]) == 0.0f && peak(heard.lane[3], reference.lane[3]) == 0.0f,
+        "the host's store must drive only the heard lane");
+}
+
+void checkReset() {
+  constexpr std::size_t blocks = 24;
+  auto host = makeQuad();
+  const auto first = run(*host, blocks);
+  host->release();
+  host->prepare(rate, block, 2, 2);
+  const auto again = run(*host, blocks);
+  for (std::size_t i = 0; i < lanes; ++i)
+    check(peak(first.lane[i], again.lane[i]) <= 1e-6f, "release then prepare must reset lane " + std::to_string(i));
+  // The lanes are not processed after a release.
+  host->release();
+  pulp::audio::Buffer<float> source(2, block), destination(2, block);
+  for (std::size_t frame = 0; frame < block; ++frame) destination.channel(0)[frame] = 7.0f;
+  auto view = destination.view();
+  quadOf(*host).process(view, std::as_const(source).view(), *std::make_unique<pulp::midi::MidiBuffer>(),
+                        *std::make_unique<pulp::midi::MidiBuffer>(), {rate, block});
+  check(destination.channel(0)[0] == 0.0f && !quadOf(*host).ready(), "a released wrapper must output silence");
+}
+
+std::string readAll(const std::filesystem::path& path) {
+  std::ifstream file(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+void checkCapture() {
+  using Recorder = t3k::A2LaneAudioRecorder;
+  auto host = makeQuad();
+  auto& quad = quadOf(*host);
+  // Capturing before a fixture exists, or arming without preparing, is refused.
+  check(!quad.prepareCapture() && !quad.armAudioCapture(1), "no capture without a fixture");
+  const std::size_t frames = Recorder::maximumCallbacks * 128 + 3;
+  std::vector<float> left(frames), right(frames);
+  for (std::size_t n = 0; n < frames; ++n) {
+    left[n] = 0.2f * std::sin(static_cast<float>(n) * 0.013f) + 0.01f;
+    right[n] = 0.15f * std::cos(static_cast<float>(n) * 0.017f) - 0.01f;
+  }
+  check(quad.setCaptureFixture(left, right) && quad.prepareCapture(), "capture fixture must prepare at 48 kHz, 128");
+  // On the CPU no lane has a GPU window, so the full capture cannot arm and leaves nothing armed.
+  check(!quad.armCapture(1) && !quad.captureActive(), "a full capture must refuse lanes that are not on the A2 GPU");
+  check(quad.armAudioCapture(1) && quad.captureActive(), "an audio-only capture must arm");
+  check(!quad.armAudioCapture(1), "a second arm while armed is refused");
+  (void)run(*host, 512);
+  check(quad.captureFinished(), "the capture must finish after 512 callbacks at 48 kHz");
+  const auto result = quad.takeCapture();
+  check(result && result->recorderValid && result->callbacks == 512 && result->blockFrames == 128 &&
+            result->sampleRate == rate && !result->windowsAligned && !result->complete,
+        "audio-only capture is valid audio but never a complete capture");
+  if (!result) return;
+  check(result->processId == t3k::currentProcessId() && result->lanes.size() == lanes, "capture carries the process and four lanes");
+  std::set<std::uint32_t> ids;
+  std::set<std::vector<float>> inputs, outputs;
+  for (const auto& lane : result->lanes) {
+    ids.insert(lane.processorId);
+    inputs.insert(lane.input);
+    outputs.insert(lane.output);
+    check(lane.input.size() == 512u * 128u * 2u && lane.output.size() == lane.input.size(), "each lane keeps the full window");
+  }
+  check(ids.size() == lanes && inputs.size() == lanes && outputs.size() == lanes,
+        "four distinct processor IDs, excitations and outputs");
+  // Each lane's recorded output must be exactly what that processor, alone, renders from its recorded input.
+  const auto models = laneModels();
+  constexpr std::size_t window = 512 * 128;
+  for (std::size_t i = 0; i < lanes; ++i) {
+    Host alone(createSingle);
+    seed(static_cast<t3k::Processor&>(*alone.processor()), models[i], i % 2 == 1);
+    alone.prepare(rate, block, 2, 2);
+    std::vector<float> replay(window * 2);
+    for (std::size_t b = 0; b < 512; ++b) {
+      pulp::audio::Buffer<float> source(2, block), destination(2, block);
+      for (std::size_t channel = 0; channel < 2; ++channel)
+        for (std::size_t frame = 0; frame < block; ++frame)
+          source.channel(channel)[frame] = result->lanes[i].input[channel * window + b * block + frame];
+      auto view = destination.view();
+      alone.process(view, std::as_const(source).view());
+      for (std::size_t channel = 0; channel < 2; ++channel)
+        for (std::size_t frame = 0; frame < block; ++frame)
+          replay[channel * window + b * block + frame] = destination.channel(channel)[frame];
+    }
+    check(peak(replay, result->lanes[i].output) <= 1e-6f,
+          "lane " + std::to_string(i) + " recorded output is not its processor's render of its recorded input");
+  }
+  const auto directory = std::filesystem::path("quad-evidence-test");
+  std::filesystem::remove_all(directory);
+  const auto path = t3k::QuadProcessor::writeEvidence(*result, directory);
+  check(path.has_value(), "evidence must be written");
+  if (!path) return;
+  const auto json = readAll(*path);
+  check(json.find("\"process_id\": " + std::to_string(t3k::currentProcessId())) != std::string::npos &&
+            json.find("\"windows_aligned\": false") != std::string::npos &&
+            json.find("\"complete\": false") != std::string::npos,
+        "evidence must name the process and must not claim a complete window");
+  std::set<std::string> digests;
+  for (std::size_t i = 0; i < lanes; ++i) {
+    check(json.find("\"processor_id\": " + std::to_string(quad.processorId(i))) != std::string::npos, "evidence lists every processor ID");
+    check(std::filesystem::exists(directory / ("lane-" + std::to_string(i) + "-input.wav")) &&
+              std::filesystem::exists(directory / ("lane-" + std::to_string(i) + "-output.wav")),
+          "each lane has its own recordings");
+    digests.insert(readAll(directory / ("lane-" + std::to_string(i) + "-input.wav")));
+    digests.insert(readAll(directory / ("lane-" + std::to_string(i) + "-output.wav")));
+  }
+  check(digests.size() == 2 * lanes, "eight distinct recordings");
+  std::filesystem::remove_all(directory);
+  // The capture is over. The lanes keep running and a new one can be prepared.
+  check(!quad.captureActive() && !quad.takeCapture(), "nothing left to take");
+}
+
+}  // namespace
+
+int main() {
+  try {
+    checkLaunch();
+    checkIdentity();
+    checkIsolation();
+    checkStateIsolation();
+    checkReset();
+    checkCapture();
+  } catch (const std::exception& error) {
+    std::cerr << "FAIL: " << error.what() << '\n';
+    return 1;
+  }
+  if (failures) {
+    std::cerr << failures << " check(s) failed\n";
+    return 1;
+  }
+  std::cout << "quad processor tests passed\n";
+  return 0;
+}

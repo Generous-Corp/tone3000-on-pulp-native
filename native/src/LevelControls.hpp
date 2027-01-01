@@ -5,6 +5,7 @@
 #include "CatalogViews.hpp"
 #include "GpuStatusText.hpp"
 #include "MainScreen.hpp"
+#include "QuadProcessor.hpp"
 #include "PresetFolder.hpp"
 #include "SettingsScreen.hpp"
 #include "SignInViews.hpp"
@@ -34,10 +35,17 @@ namespace t3k {
 class LevelControls final : public vellum::view::View {
   using CatalogActivity = CatalogRefreshPolicy::Activity;
 public:
+  // The four-lane Standalone hands the editor its wrapper. The editor is bound
+  // to the wrapper's heard lane, whose parameters are the host's own store.
+  static Processor& editorProcessor(pulp::format::Processor& processor) {
+    if (auto* quad = dynamic_cast<QuadProcessor*>(&processor)) return quad->editorLane();
+    return static_cast<Processor&>(processor);
+  }
+
   enum class Context { plugin, offlineTierTest };
   LevelControls(pulp::vellum::EditorEnv& env, pulp::format::Processor& processor,
                 Context context = Context::plugin, std::shared_ptr<CatalogSession> session = catalogSession())
-      : processor_(static_cast<Processor&>(processor)), offlineTierTest_(context == Context::offlineTierTest),
+      : processor_(editorProcessor(processor)), offlineTierTest_(context == Context::offlineTierTest),
         presetFolder_(offlineTierTest_ ? std::filesystem::path{} : userPresetDirectory()), params_(env.params),
         catalogAuth_(std::move(session)) {
     PULP_TRACE_SCOPE_NAMED("lifecycle", "tone3000_editor_construct");
