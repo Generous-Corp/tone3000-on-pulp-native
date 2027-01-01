@@ -138,6 +138,10 @@ def check_manifest(directory: Path, expected_heard_lane=None):
     for index, lane in enumerate(lanes):
         if not isinstance(lane, dict) or _uint(lane.get("index"), "lane index") != index:
             raise EvidenceError("lanes must be listed in order")
+        if type(lane.get("single_rig")) is not bool:
+            raise EvidenceError(f"lane {index} single_rig must be a boolean")
+        if manifest["complete"] and not lane["single_rig"]:
+            raise EvidenceError(f"complete capture declares a rig change in lane {index}")
         if _uint(lane.get("frames"), f"lane {index} frames", minimum=1) != expected_frames or \
                 _uint(lane.get("channels"), f"lane {index} channels", minimum=1) != 2:
             raise EvidenceError(f"lane {index} shape differs from the window")

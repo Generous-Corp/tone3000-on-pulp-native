@@ -31,7 +31,7 @@ def build(directory, heard=2, callbacks=4):
                 "callback_entry_sha256": sha(rows.encode()), "lanes": []}
     for lane in range(4):
         entry = {"index": lane, "process_id": 1, "processor_id": lane + 1, "window_id": window, "frames": 4, "channels": 2,
-                 "window_callbacks": callbacks, "window_target": callbacks, "initial_gpu_blocks": 0, "final_gpu_blocks": callbacks,
+                 "single_rig": True, "window_callbacks": callbacks, "window_target": callbacks, "initial_gpu_blocks": 0, "final_gpu_blocks": callbacks,
                  "first_outer_index": 0, "last_outer_index": callbacks - 1}
         for direction in ("input", "output"):
             pcm = struct.pack("<8f", *[lane + 0.1 * n + (0.5 if direction == "output" else 0) for n in range(8)])
@@ -244,6 +244,21 @@ class LaneEvidence(unittest.TestCase):
             write(self.dir, data)
             with self.subTest(complete=value), self.assertRaises(tool.EvidenceError):
                 tool.check_manifest(self.dir)
+
+    def test_complete_requires_a_single_rig_in_every_lane(self):
+        for index in range(4):
+            for value in (False, None, 1, "true"):
+                data = json.loads(json.dumps(self.manifest))
+                data["lanes"][index]["single_rig"] = value
+                write(self.dir, data)
+                with self.subTest(lane=index, value=value), self.assertRaises(tool.EvidenceError):
+                    tool.check_manifest(self.dir)
+        data = json.loads(json.dumps(self.manifest))
+        data["complete"] = False
+        data["incomplete_reasons"] = ["lane 0 changed rig"]
+        data["lanes"][0]["single_rig"] = False
+        write(self.dir, data)
+        tool.check_manifest(self.dir)
 
     def test_completion_declarations_cannot_contradict_each_other(self):
         for field in ("recorder_valid", "windows_aligned"):

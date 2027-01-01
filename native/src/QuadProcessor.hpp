@@ -974,8 +974,14 @@ private:
 
   // Ticks to nanoseconds with a wide intermediate. 0 when there is no timebase.
   static std::uint64_t machNs(std::uint64_t ticks, const CaptureResult& result) noexcept {
+#if defined(__APPLE__)
     if (!result.machNumer || !result.machDenom) return 0;
     return static_cast<std::uint64_t>(static_cast<unsigned __int128>(ticks) * result.machNumer / result.machDenom);
+#else
+    (void)ticks;
+    (void)result;
+    return 0;
+#endif
   }
 
   static std::string escape(const std::string& text) {
