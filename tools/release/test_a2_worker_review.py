@@ -477,9 +477,6 @@ class WorkerReviewTests(unittest.TestCase):
                 self.verify(**{name: "f" * 64})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class ExplicitTargetTests(unittest.TestCase):
     """The M3 default stays intact; M5 is accepted only when the caller asks."""
@@ -545,3 +542,7 @@ class ExplicitTargetTests(unittest.TestCase):
             self.M3: (GPU_NAME, 0x106B, 0),
             self.M5: (M5_GPU_NAME, 0x106B, 0),
         })
+
+
+if __name__ == "__main__":
+    unittest.main()
