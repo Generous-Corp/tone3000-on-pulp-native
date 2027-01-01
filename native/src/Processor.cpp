@@ -1314,13 +1314,11 @@ std::unique_ptr<Processor::A2Capture> Processor::takeA2CaptureImpl(
       callbackWindow_.writingForTest();
 #endif
   auto snapshot = callbackWindow_.take(includePartial);
-  if (!snapshot) {
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
-    if (graceSawWriting && callbackWindow_.writingForTest())
-      testCaptureGraceSawWritingCount_.fetch_add(1, std::memory_order_release);
+  if (!snapshot && graceSawWriting && callbackWindow_.writingForTest())
+    testCaptureGraceSawWritingCount_.fetch_add(1, std::memory_order_release);
 #endif
-    return {};
-  }
+  if (!snapshot) return {};
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
   if (!takeSequence && disposition == A2CaptureTake::Deadline)
     testCaptureGraceSuccessfulTakeCount_.fetch_add(1, std::memory_order_release);
