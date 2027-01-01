@@ -47,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/project-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/tools/release"
-          python3 -B -m unittest test_live_host_preflight
+          python3 -B -m unittest test_live_host_preflight test_derive_live_fixture test_verify_lane_evidence test_check_quad_marker
       - name: Check out the governed Pulp build wrapper
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -93,7 +93,7 @@ jobs:
             Tone3000Native_Standalone Tone3000Native_AU Tone3000Native_VST3 Tone3000Native_CLAP \
             tone3000-test-a2-callback-timing tone3000-test-a2-worker-plan tone3000-check-rig-state tone3000-test-gpu-eligibility tone3000-test-multi-instance-lifecycle \
             tone3000-render-model tone3000-test-render-pacing tone3000-test-catalog-restore tone3000-capture-main \
-            tone3000-test-a2-gpu-lease tone3000-test-a2-multi-instance \
+            tone3000-test-a2-gpu-lease tone3000-test-a2-lane-audio tone3000-test-a2-quad-processor tone3000-test-a2-multi-instance \
             tone3000-test-a2-adapter tone3000-test-a2-slot-handoff
       - name: Verify catalog transport and account-menu side effects
         shell: bash
@@ -148,6 +148,12 @@ jobs:
             "$build/CLAP/TONE3000 Native Preview.clap/Contents/MacOS/TONE3000 Native Preview" \
             "$build/VST3/TONE3000 Native Preview.vst3"
           python3 -B "$project/native/tools/test-nonwave-cpu-render.py" "$build/tone3000-render-model"
+          "$build/tone3000-test-a2-lane-audio"
+          python3 -B "$project/native/tools/test-quad-mach-time.py"
+          python3 -B "$project/native/tools/test-quad-workspace.py" "$build/tone3000-test-a2-quad-processor"
+          # The release preflight must find the quad-lanes marker in the Standalone it will launch.
+          python3 -B "$project/tools/release/check_quad_marker.py" \
+            "$build/TONE3000 Native Preview.app/Contents/MacOS/TONE3000 Native Preview"
           "$build/tone3000-test-a2-multi-instance"
           "$build/tone3000-test-a2-gpu-lease"
           python3 "$project/native/tools/test-render-model-multi-vst3.py" \

@@ -339,6 +339,11 @@ public:
     std::unique_ptr<a2::CallbackWindow::Window> timing;
   };
   bool armA2Capture(std::uint64_t earliestNs);
+  // Audio-thread safe. A host driving several processors from one callback
+  // stores that callback's entry time here before it calls process(), and 0 when
+  // no shared capture is running. It only decides where a capture window starts.
+  void setCaptureEntryStamp(std::uint64_t ns) noexcept { captureEntryNs_.store(ns, std::memory_order_relaxed); }
+  std::uint64_t captureEntryStamp() const noexcept { return captureEntryNs_.load(std::memory_order_relaxed); }
   std::unique_ptr<A2Capture> takeA2Capture(bool includePartial = false);
 
   void setGpuRequested(bool requested);
@@ -478,7 +483,23 @@ public:
       return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
           std::chrono::steady_clock::now().time_since_epoch()).count());
     };
-    auto capture = callbackWindow_.begin(captureNow);
+    // A host that drives several processors from one callback (the four-lane
+    // Standalone) gives them one shared entry stamp, so every window starts at
+    // the same callback. Zero, the default, reads this processor's own clock.
+    const auto beginNow = [this, &captureNow]() noexcept {
+      const auto shared = captureEntryNs_.load(std::memory_order_relaxed);
+      return shared == a2::stopEntryStamp ? 0 : shared ? shared : captureNow();
+    };
+    auto capture = callbackWindow_.begin(beginNow);
+    if (capture) {
+      // The shared stamp only gated the window and names the cycle. This lane's start is its own reading.
+      auto& row = capture.block();
+      if (const auto shared = captureEntryNs_.load(std::memory_order_relaxed)) {
+        row.cycleNs = shared;
+        row.startNs = captureNow();
+      }
+      row.startTicks = a2::machTicks();
+    }
     // Require four stable callbacks before admission. Once confirmed, keep
     // processing the incoming samples across seeks and resets just as the CPU
     // does. A changed size, invalid frame report or offline mode still stops it.
@@ -492,6 +513,8 @@ public:
     if (capture) {
       auto& row = capture.block();
       row.hostTimeNs = context.host_time_ns;
+      row.hostTimeValid = context.has_transport(pulp::format::TransportField::HostTime);
+      row.positionValid = context.has_transport(pulp::format::TransportField::SamplePosition);
       row.position = context.position_samples;
       row.rigGeneration = read.rig->captureGeneration;
       row.sampleRate = context.sample_rate;
@@ -812,6 +835,7 @@ public:
       auto& row = capture.block();
       row.after = captureDelivery(*read.rig);
       row.endNs = captureNow();
+      row.endTicks = a2::machTicks();
     }
   }
 
@@ -1161,6 +1185,7 @@ private:
   std::atomic<int> latency_{0};
   GpuRigProtection gpuProtection_;
   a2::CallbackWindow callbackWindow_;
+  std::atomic<std::uint64_t> captureEntryNs_{0};
   std::unique_ptr<A2Capture> activeCapture_; // Control only, guarded by rigMutex_.
   std::uint64_t captureGeneration_ = 0;
   double rigRate_ = 48000.0;

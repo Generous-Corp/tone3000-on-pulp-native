@@ -100,6 +100,11 @@ def verify(capture, receipt, *, require_processor_ids):
     require(remainder == 0 and quanta >= 2, "A2 window requires multiple whole model quanta")
     lanes = capture["lanes"]
     require(isinstance(lanes, list) and len(lanes) == receipt["instance_count"], "missing A2 capture lanes")
+    if require_processor_ids:
+        # The four-processor Standalone release cells fix the heard lane at 0 (--a2-heard-lane 0), so the
+        # device output the receipt renders is lane 0's own output, and no other lane's.
+        require(receipt["rendered_output_sha256"] == receipt["a2_lane_evidence"][0]["output_sha256"],
+                "the rendered output must be the heard lane 0's output")
     for index, row in enumerate(lanes):
         lane = object_value(row, "A2 capture lane")
         binding = receipt["a2_instance_bindings"][index]
