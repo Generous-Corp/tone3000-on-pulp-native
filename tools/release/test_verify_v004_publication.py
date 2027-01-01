@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import validate_v004 as installer
 import verify_v004_publication as gate
+import stage_a2_calibration
 from test_stage_a2_timing import DAWN
 from test_validate_v004 import CalibrationFixture, MODEL, OS_BUILD, calibrated_fixture, calibration_targets
 
@@ -44,6 +45,9 @@ class Publication(CalibrationFixture, unittest.TestCase):
         setting = patch.object(installer, "A2_ON_CPU", False)
         setting.start()
         self.addCleanup(setting.stop)
+        reviewed = patch.dict(stage_a2_calibration.RELEASE_A2_PAIRS, {"0.0.4": ("Mac17,7-26C62-lite.json", "Mac17,7-26C62-full.json")})
+        reviewed.start()
+        self.addCleanup(reviewed.stop)
         # Exercise publication's pinned reads. Only the host checks use stand-ins.
         self.collections = {}
         for name in ("live", "lite", "full"):

@@ -26,6 +26,7 @@ import verify_live_host_receipt as gate
 from live_media import is_image, is_recording
 from live_tiers import CPU_RELEASE_STATUS
 import verify_v004_publication as publication
+import stage_a2_calibration
 from test_validate_v004 import CalibrationFixture, calibration_targets
 from live_receipt_schema import A1_MODEL_SHA256, A1_PDC, STRICT_OBSERVATIONS
 
@@ -83,6 +84,9 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         approval = mock.patch.object(installer, "APPROVED_SDK", pin)
         approval.start()
         self.addCleanup(approval.stop)
+        reviewed = mock.patch.dict(stage_a2_calibration.RELEASE_A2_PAIRS, {"0.0.4": ("Mac17,7-26C62-lite.json", "Mac17,7-26C62-full.json")})
+        reviewed.start()
+        self.addCleanup(reviewed.stop)
         self.approval_path = self.root / "approved.json"
         self.pin = save(self.approval_path, self.approval)
         self.approved = gate.read_installer(self.approval_path, self.pin)
@@ -2298,8 +2302,14 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                     gate.verify(self.approved, first, a2_tier="A2Lite", evidence=self.args)
             finally:
                 target.write_bytes(original)
-        self.approved.a2_release_pair = ["Mac9,6-25A100a-lite.json", "Mac9,6-25A100a-full.json"]
-        with self.assertRaisesRegex(ValueError, "does not qualify"):
+        # An approved pair from another machine is refused by the reviewed-pair policy
+        # (covered by the exact-pair test above). Lift that policy here, and only here, so the
+        # check that the installed calibration must qualify the approved pair still runs.
+        other = ["Mac9,6-25A100a-lite.json", "Mac9,6-25A100a-full.json"]
+        self.approved.a2_release_pair = other
+        with mock.patch.dict(stage_a2_calibration.RELEASE_A2_PAIRS, {"0.0.4": tuple(other)}), \
+                mock.patch.object(stage_a2_calibration, "require_release_pair", lambda *args, **kwargs: None), \
+                self.assertRaisesRegex(ValueError, "does not qualify"):
             gate.verify(self.approved, first, a2_tier="A2Lite", evidence=self.args)
 
     def test_incomplete_calibration_cannot_supply_a_live_pair(self):

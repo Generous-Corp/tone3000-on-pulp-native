@@ -17,17 +17,21 @@ from unittest.mock import patch
 import validate_v004 as installer
 from stage_a2_calibration import HEADER_NAME, MAX_RECORD_BYTES, RESOURCE_NAME, check_release_sdk, parse_pin
 from stage_a2_timing import check_bundle
-from validate_v004 import APPROVED_SDK
+from validate_v004 import APPROVED_SDK, APPROVED_SDK_V005
 
 ADMISSION_EXECUTABLE_NAME = "TONE3000 Native Preview"
 SCRIPT = Path(__file__).with_name("stage_a2_calibration.py").resolve()
 CMAKE_MODULE = SCRIPT.parents[2] / "native/cmake/A2CalibrationResources.cmake"
-SDK = APPROVED_SDK.sdk
+SDK = APPROVED_SDK_V005.sdk  # the reviewed M5 pair ships in v0.0.5
 PROVIDER = "fixture-provider.456"
 # v0.0.5 stages only the reviewed M5 pair; filename grammar tests keep a synthetic name.
 LITE = "Mac17,7-26C62-lite.json"
 FULL = "Mac17,7-26C62-full.json"
 SYNTHETIC_LITE = "Mac123,4-25A100a-lite.json"
+# Seeds a previous generation that holds more than the reviewed pair, so retirement
+# can be exercised. Only the release-pair guard is bypassed; everything else runs.
+UNGUARDED = ("import sys, stage_a2_calibration as m; m.require_release_pair = lambda *a, **k: None; "
+             "sys.argv = ['stage_a2_calibration.py', *sys.argv[1:]]; m.main()")
 PAYLOADS = {LITE: b"opaque\x00lite\r\n", FULL: b"opaque\xfffull\n"}
 
 
@@ -68,17 +72,18 @@ class StagingTest(unittest.TestCase):
             "manifest": self.manifest,
             "manifest-sha256": self.manifest_hash,
             "sdk-version": SDK,
-            "release-version": "0.0.4",
+            "release-version": "0.0.5",
             "provider-build": PROVIDER,
             "output": self.output,
         }
         options.update(overrides)
         return ["stage", *(f"--{key}={value}" for key, value in options.items() if value is not None)]
 
-    def command(self, args, failure=None):
+    def command(self, args, failure=None, unguarded=False):
+        argv = [sys.executable, "-B", "-c", UNGUARDED, *args] if unguarded else [sys.executable, "-B", SCRIPT, *args]
         result = subprocess.run(
-            [sys.executable, "-B", SCRIPT, *args],
-            text=True, capture_output=True, timeout=10, umask=0o077,
+            argv, text=True, capture_output=True, timeout=10, umask=0o077,
+            env={**os.environ, "PYTHONPATH": str(SCRIPT.parent)},
         )
         if failure is None:
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -293,12 +298,13 @@ class StagingTest(unittest.TestCase):
                 self.command([*audit, *bad], error)
 
     def test_withdraw_pair_in_stage_and_bundle(self):
-        extra = {name.replace("123,4", "222,1"): data + b"second" for name, data in PAYLOADS.items()}
+        extra = {name.replace("17,7", "222,1"): data + b"second" for name, data in PAYLOADS.items()}
         large = deepcopy(self.approvals)
         for name, data in extra.items():
             (self.inputs / name).write_bytes(data)
             large["records"].append({"filename": name, "sha256": sha256(data)})
-        pins = self.command(self.stage_args(**{"manifest-sha256": self.write_manifest(large)})).splitlines()
+        pins = self.command(self.stage_args(**{"manifest-sha256": self.write_manifest(large)}),
+                            unguarded=True).splitlines()
         bundle = [f"--output={self.output}", f"--bundle-contents={self.bundle}"]
         self.command(["populate", *bundle, *pins])
         self.write_manifest(self.approvals)
@@ -320,7 +326,7 @@ class StagingTest(unittest.TestCase):
             (self.inputs / old).rename(self.inputs / new)
             record["filename"] = new
         pin = self.write_manifest(changed)
-        self.command(self.stage_args(**{"manifest-sha256": pin}), "case-only")
+        self.command(self.stage_args(**{"manifest-sha256": pin}), "case-only", unguarded=True)
         self.assertEqual(self.header.read_bytes(), previous)
         self.assertEqual(set(os.listdir(self.records_dir)), set(PAYLOADS))
         for name in PAYLOADS:
@@ -329,10 +335,10 @@ class StagingTest(unittest.TestCase):
     def test_retire_pair_from_valid_previous_stage(self):
         large = deepcopy(self.approvals)
         for name, data in PAYLOADS.items():
-            name = name.replace("123,4", "555,5")
+            name = name.replace("17,7", "555,5")
             (self.inputs / name).write_bytes(data)
             large["records"].append({"filename": name, "sha256": sha256(data)})
-        self.command(self.stage_args(**{"manifest-sha256": self.write_manifest(large)}))
+        self.command(self.stage_args(**{"manifest-sha256": self.write_manifest(large)}), unguarded=True)
         self.write_manifest(self.approvals)
         self.command(self.stage_args())
         self.assertEqual(set(os.listdir(self.records_dir)), set(PAYLOADS))
@@ -374,7 +380,7 @@ class StagingTest(unittest.TestCase):
     def test_cmake_stages_explicit_inputs_and_reports_exact_paths(self):
         export = self.root / "resources.txt"
         result = self.cmake(
-            'set(T3K_BUILD_VERSION "0.0.4")\n'
+            'set(T3K_BUILD_VERSION "0.0.5")\n'
             f'set(Pulp_VERSION "{SDK}")\n'
             f'include("{CMAKE_MODULE}")\n'
             f'file(WRITE "{export}" "${{_a2_resources}}")',
@@ -419,12 +425,12 @@ class StagingTest(unittest.TestCase):
             f"-DT3K_A2_CALIBRATION_PROVIDER_BUILD={PROVIDER}",
         )
         held = self.cmake(
-            'set(T3K_BUILD_VERSION "0.0.4")\n'
+            'set(T3K_BUILD_VERSION "0.0.5")\n'
             'set(Pulp_VERSION "1.320.0")\n'
             f'include("{CMAKE_MODULE}")', *options,
         )
         self.assertNotEqual(held.returncode, 0)
-        self.assertIn(f"require Pulp_VERSION {APPROVED_SDK.sdk}", held.stderr)
+        self.assertIn(f"require Pulp_VERSION {SDK}", held.stderr)
 
         generic = self.cmake(
             'set(Pulp_VERSION "1.2.3")\n'
@@ -433,7 +439,7 @@ class StagingTest(unittest.TestCase):
         self.assertEqual(generic.returncode, 0, generic.stderr)
 
     def test_cmake_rejects_calibration_for_other_product_versions(self):
-        for product in ("0.0.5", "0.0.50", "0.0.5-r1", ""):
+        for product in ("0.0.4", "0.0.50", "0.0.5-r1", ""):
             with self.subTest(product=product):
                 result = self.cmake(
                     f'set(T3K_BUILD_VERSION "{product}")\n'
@@ -451,7 +457,7 @@ class StagingTest(unittest.TestCase):
         successor = APPROVED_SDK._replace(sdk="9.8.7")
         with patch.object(installer, "APPROVED_SDK_V005", successor):
             check_release_sdk("0.0.5", successor.sdk)
-            check_release_sdk("0.0.4", SDK)
+            check_release_sdk("0.0.4", APPROVED_SDK.sdk)
             for product, sdk in (("0.0.5", SDK), ("0.0.4", successor.sdk),
                                  ("0.0.5", "9.8.70"), ("0.0.5", "9.8.7-rc1")):
                 with self.subTest(product=product, sdk=sdk), self.assertRaisesRegex(
@@ -492,7 +498,7 @@ class StagingTest(unittest.TestCase):
         project.write_text(
             "cmake_minimum_required(VERSION 3.24)\n"
             "project(A2AdmissionFixture LANGUAGES CXX)\n"
-            'set(T3K_BUILD_VERSION "0.0.4")\n'
+            'set(T3K_BUILD_VERSION "0.0.5")\n'
             f'set(Pulp_VERSION "{SDK}")\n'
             f'include("{CMAKE_MODULE}")\n'
             "option(T3K_A2_ADMISSION_RENDERER \"private renderer\" OFF)\n"
@@ -735,7 +741,7 @@ class StagingTest(unittest.TestCase):
         project.write_text(
             "cmake_minimum_required(VERSION 3.24)\n"
             "project(A2BundleFixture LANGUAGES C)\n"
-            'set(T3K_BUILD_VERSION "0.0.4")\n'
+            'set(T3K_BUILD_VERSION "0.0.5")\n'
             f'set(Pulp_VERSION "{SDK}")\n'
             f'include("{CMAKE_MODULE}")\n'
             "option(T3K_AAX_PREVIEW \"Build the optional AAX preview\" OFF)\n"

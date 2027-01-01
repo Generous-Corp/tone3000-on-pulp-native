@@ -19,7 +19,7 @@ import stage_a2_timing as timing
 import a2_release_timing as release_timing
 from a2_measured_timing import measured_header, timing_link_blob
 from test_a2_measured_timing import _json, _manifest, PROVIDER, LITE
-from validate_v004 import APPROVED_SDK
+from validate_v004 import APPROVED_SDK, APPROVED_SDK_V005
 
 SDK = APPROVED_SDK.sdk
 # Dawn is recorded alongside the Pulp source commit in the release contract.
@@ -90,6 +90,10 @@ def fixtures(directory, sdk=SDK, provider=PROVIDER, *,
 
 class TimingStaging(unittest.TestCase):
     def setUp(self):
+        # This fixture stages a GPU release; v0.0.4 ships none in production.
+        reviewed = mock.patch.dict(records.RELEASE_A2_PAIRS, {"0.0.4": ("Mac17,7-26C62-lite.json", "Mac17,7-26C62-full.json")})
+        reviewed.start()
+        self.addCleanup(reviewed.stop)
         temp = tempfile.TemporaryDirectory(prefix=".timing-stage-", dir=Path(__file__).resolve().parent)
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
@@ -433,9 +437,12 @@ class TimingStaging(unittest.TestCase):
 
     def test_cmake_requires_paired_timing_inputs(self):
         script = self.root / "check.cmake"
+        # CMake stages in a child process, so use the release that reviews this pair.
+        self.options = fixtures(self.root / "v005 files", sdk=APPROVED_SDK_V005.sdk,
+                                revision=APPROVED_SDK_V005.pulp)
         module = Path(__file__).resolve().parents[2] / "native/cmake/A2CalibrationResources.cmake"
-        script.write_text('cmake_minimum_required(VERSION 3.24)\nset(T3K_BUILD_VERSION "0.0.4")\n'
-                          f'set(Pulp_VERSION "{SDK}")\n'
+        script.write_text('cmake_minimum_required(VERSION 3.24)\nset(T3K_BUILD_VERSION "0.0.5")\n'
+                          f'set(Pulp_VERSION "{APPROVED_SDK_V005.sdk}")\n'
                           f'include("{module}")\n')
         for omit in ("T3K_A2_TIMING_MANIFEST", "T3K_A2_TIMING_MANIFEST_SHA256",
                      "T3K_A2_CALIBRATION_MANIFEST", None):

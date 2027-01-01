@@ -16,6 +16,7 @@ from unittest.mock import patch
 import a2_sdk_stamps as stamps
 import a2_release_timing as timing_gate
 from a2_measured_timing import measured_header, timing_link_blob
+import stage_a2_calibration
 import stage_v004 as stage
 import test_validate_v004 as fixtures
 import validate_v004 as gate
@@ -170,6 +171,10 @@ class ReleaseVersionChecks(unittest.TestCase):
 class StageChecks(SDKFixture):
     def setUp(self):
         super().setUp()
+        # This fixture stages a GPU release; v0.0.4 ships none in production.
+        reviewed = patch.dict(stage_a2_calibration.RELEASE_A2_PAIRS, {"0.0.4": ("Mac17,7-26C62-lite.json", "Mac17,7-26C62-full.json")})
+        reviewed.start()
+        self.addCleanup(reviewed.stop)
         fixture, args = self.fixture, self.args
         args.build = fixture.root / "build"
         args.stage = fixture.root / "stage"
