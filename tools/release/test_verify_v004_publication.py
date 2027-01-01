@@ -711,7 +711,7 @@ class PreviewPublication(unittest.TestCase):
                 "A2 on the GPU is experimental and off by default. Its performance has not been fully tested or tuned. "
                 "Audio can drop out on a busy computer.\n\n"
                 "A2 on the GPU is available on M3 Ultra (Lite and Full) and M5 Max (Lite only), "
-                "each on the macOS build it was measured on, at the buffer settings that passed. "
+                "each on the macOS build it was measured on, at the buffer settings that passed for the selected delay. "
                 "Everything else plays on the CPU. That includes A2 Full on M5 Max, "
                 "where GPU results varied between tests.\n\n"
                 "A2 on the GPU works only on Macs it was measured on. "
@@ -865,6 +865,7 @@ class PreviewPublication(unittest.TestCase):
             ("M5 Max (Lite only)", "M5 Max (Lite and Full)"),
             ("each on the macOS build it was measured on", "on every macOS build"),
             ("at the buffer settings that passed", "at any buffer size"),
+            ("at the buffer settings that passed for the selected delay", "at any buffer size"),
             ("Everything else plays on the CPU.", ""),
             ("That includes A2 Full on M5 Max, where GPU results varied between tests.", ""),
             ("where GPU results varied between tests", "where GPU timing passed"),
@@ -874,6 +875,19 @@ class PreviewPublication(unittest.TestCase):
                 self.assertEqual(self.REQUIRED.count(original), 1)
                 self.release["body"] = self.REQUIRED.replace(original, replacement)
                 self.publish(reject=True)
+
+    def test_preview_rejects_clean_omissions_with_and_without_delay_instructions(self):
+        paragraph = self.REQUIRED.split("\n\n")[2]
+        availability, fallback, explanation = paragraph.removesuffix(".").split(". ")
+        omissions = (availability + ". ", fallback + ". ", " " + explanation + ".",
+                     paragraph + "\n\n", " for the selected delay")
+        for delay in (False, True):
+            body = self.REQUIRED + ("\n\n" + self.DELAY if delay else "")
+            for removed in omissions:
+                with self.subTest(delay=delay, removed=removed):
+                    self.assertEqual(body.count(removed), 1)
+                    self.release["body"] = body.replace(removed, "")
+                    self.publish(reject=True)
 
     def test_preview_no_unreviewed_public_claims(self):
         for bad in ("", None, self.REQUIRED.replace("experimental", "tested"), self.REQUIRED.replace("off", "on"),

@@ -14,7 +14,7 @@ REQUIRED = (
     "A2 on the GPU is experimental and off by default. Its performance has not been fully tested or tuned. "
     "Audio can drop out on a busy computer.",
     "A2 on the GPU is available on M3 Ultra (Lite and Full) and M5 Max (Lite only), "
-    "each on the macOS build it was measured on, at the buffer settings that passed. "
+    "each on the macOS build it was measured on, at the buffer settings that passed for the selected delay. "
     "Everything else plays on the CPU. That includes A2 Full on M5 Max, "
     "where GPU results varied between tests.",
     "A2 on the GPU works only on Macs it was measured on. "
