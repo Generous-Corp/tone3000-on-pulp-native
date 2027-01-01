@@ -865,16 +865,37 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
                         self.assertRaisesRegex(ValueError, "unexpected A2 release setting"):
                     validate(self.args)
 
+    def test_preview_rejects_untyped_namespace_roots_before_checksums(self):
+        self.prepare_preview()
+        valid = self.cache.read_text()
+        with patch.object(stage, "governed_checksums", side_effect=AssertionError("reached checksums")):
+            for root in ("PREVIEW", "CALIBRATION", "TIMING", "ADMISSION"):
+                name = "T3K_A2_" + root
+                for key in (name, f'"{name}"'):
+                    for value in ("unused", "", "stale:path=old"):
+                        extra = f"{key}={value}"
+                        self.cache.write_text(valid + extra + "\n")
+                        for validate in (stage.preview_records.check_cache, stage.verify_build_configuration,
+                                         stage.stage):
+                            with self.subTest(validator=validate.__name__, extra=extra), \
+                                    self.assertRaisesRegex(ValueError, "unexpected A2 release setting"):
+                                validate(self.args)
+        self.assertFalse(os.path.lexists(self.args.stage))
+
     def test_preview_cache_allows_unrelated_settings_and_preserves_strict(self):
         self.prepare_preview()
         with self.cache.open("a") as output:
             output.write("T3K_A2_PROVIDER_API_AVAILABLE:BOOL=ON\n"
                          "T3K_A2_PREVIEWER_THEME:STRING=dark\n"
+                         "T3K_A2_PREVIEWMANIFEST:STRING=x\n"
+                         "T3K_A2_TIMINGS_X:BOOL=ON\n"
                          "OTHER_T3K_A2_TIMING_OPTION:STRING=T3K_A2_PREVIEW_UNUSED\n"
                          "// T3K_A2_CALIBRATION_UNUSED:STRING=example\n"
                          "# T3K_A2_ADMISSION_UNUSED:BOOL=OFF\n")
         stage.preview_records.check_cache(self.args)
         stage.verify_build_configuration(self.args)
+        with patch.object(stage, "governed_checksums", side_effect=StopIteration), self.assertRaises(StopIteration):
+            stage.stage(self.args)
         with self.cache.open("a") as output:
             output.write("T3K_A2_PREVIEW_UNUSED:STRING=ignored\n")
         for policy in ("strict", None):

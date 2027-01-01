@@ -65,7 +65,7 @@ def check_cache(args, *, lines=None):
         lines = (args.build / "CMakeCache.txt").read_text().splitlines()
     entries = {}
     for line in lines:
-        key = line.partition(":")[0].strip().strip('"')
+        key = line.partition("=")[0].partition(":")[0].strip().strip('"')
         if not key.startswith("T3K_A2_"):
             continue
         suffix = key.removeprefix("T3K_A2_")
