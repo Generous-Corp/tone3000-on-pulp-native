@@ -177,7 +177,7 @@ def _reject_constant(_):
 
 def _evidence_json(data: bytes):
     try:
-        return json.loads(data.decode("utf-8"), object_pairs_hook=_unique_fields, parse_constant=_reject_constant)
+        return json.loads(data, object_pairs_hook=_unique_fields, parse_constant=_reject_constant)
     except (ValueError, RecursionError):
         raise EvidenceError("invalid lane evidence JSON") from None
 

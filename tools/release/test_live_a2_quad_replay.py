@@ -12,6 +12,7 @@ import wave
 
 import live_a2_replay as replay
 import produce_live_a2_capture as producer
+import verify_lane_evidence as checker
 import verify_live_host_receipt as gate
 
 
@@ -256,6 +257,23 @@ class QuadReplay(unittest.TestCase):
     def check(self):
         return replay.verify(self.receipt, self.item, read_json=gate.read_json,
                              read_regular_file=gate.read_regular_file, expected_source_sha=self.source_pin)
+
+    def test_repinned_manifest_encodings_match_producer_and_replay(self):
+        ref = self.manifest['quad_evidence']
+        path = Path(ref['path'])
+        text = raw_bytes(self.quad).decode('utf-8')
+        for encoding in ('utf-8', 'utf-8-sig', 'utf-16', 'utf-32'):
+            with self.subTest(encoding=encoding):
+                payload = text.encode(encoding)
+                path.write_bytes(payload)
+                ref['sha256'] = sha(payload)
+                self.repin()
+                # Only the manifest bytes and their enclosing pins change. Replay
+                # must reproduce the original capture digest for every encoding.
+                expected = producer.read_pinned(path, ref['sha256'], 'quad evidence', producer.private.REPLAY_LIMIT)
+                self.assertEqual(expected, self.quad)
+                self.assertEqual(self.check()['a2_replay_sha256'], self.item['a2_replay_sha256'])
+                self.assertEqual(checker.check_manifest(self.root, 0, self.source), expected)
 
     def test_quad_callback_rate_requires_native_integer(self):
         lane = self.quad['lanes'][2]
