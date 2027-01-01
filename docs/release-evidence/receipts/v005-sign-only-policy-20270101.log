@@ -1,0 +1,8 @@
+test_retail_aax_requires_both_sign_only_booleans (tools.release.test_validate_v004.InstallerChecks.test_retail_aax_requires_both_sign_only_booleans) ... ok
+test_vendor_output_stays_private_and_sign_only (tools.release.test_validate_v004.InstallerChecks.test_vendor_output_stays_private_and_sign_only) ... ok
+test_vendor_success_exit_alone_cannot_prove_sign_only (tools.release.test_validate_v004.InstallerChecks.test_vendor_success_exit_alone_cannot_prove_sign_only) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 4.509s
+
+OK

@@ -1,10 +1,29 @@
 # TONE3000 GPU release status
 
-## 2026-12-31 v0.0.5 verification in progress
+## 2027-01-01 v0.0.5 requires measured A2 Lite and Full delivery
 
-The v0.0.5 verification remains open. A corrected A2 provider and measured
-calibration/timing handoff, PACE provisioning, and live-host receipts are still
-required before signing or publication.
+The [current product source](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/f476168535e338b0d624845b0cec4ae95c1a4986/native/src/A2Host.hpp#L163-L207)
+calls the SDK calibration reader when the provider API is enabled and the
+target has an approved record with matching bytes. An absent approval or
+resource returns `no_record` before the reader runs. Successful parsing
+still requires matching measured timing and successful GPU preparation.
+
+The next step is to run the [Pulp 1.333.0 calibrator](https://github.com/Generous-Corp/pulp/blob/ea830d94af0ac49c5d88d86804153b318785a8be/tools/gpu_a2_calibrate/main.cpp)
+on the release target for each tier. Retain every failure. Each tier needs
+12 passing calibration cells and 18 plugin trials covering one and four
+independent processors at 44.1, 48 and 96 kHz with 32, 64 and 128 frames.
+Follow the [timing evidence requirements](a2-measured-timing-input-schema.md).
+The five-format diagnostic build and private blocking probe provide no
+release qualification. Live receipts, signing and publication remain open.
+
+The [AAX sign-only policy](aax-copy-protection.md) requires PACE verification.
+Three tests passed on the source above with
+`PYTHONPATH=tools/release python3 -B -m unittest -v tools.release.test_validate_v004 -k sign_only`.
+They exercise validator behavior, including rejection of contradictory vendor
+output. The [transcript](release-evidence/receipts/v005-sign-only-policy-20270101.log)
+is 572 bytes, SHA-256
+`b7d218cf67921f28fef20f86b1030036dec361b603ab84508f67aa0e9fa3a4ab`.
+The corrected installer still needs its own verified PACE signature.
 
 ## 2027-01-01 benchmark verdict diagnostics repaired
 
@@ -77,19 +96,15 @@ CPU. Keep A2 realtime unclaimed.
 
 Pulp v1.333.0 is public. Its annotated tag object is
 `4d070ade1d352c016be08ec62a8dcc372606e658` and it points to source
-`ea830d94af0ac49c5d88d86804153b318785a8be`. The only landed A2-specific item
-found is PR 14330, merged as
-`611ba3b29587537c91a4a5f6c79c7767aad22e2a`. It validates calibration records
-and refuses invalid inputs, but no product code consumes the reader yet. The
-next owner is the Pulp/Vellum coordinator on M5s, who must land the real A2
-provider and provide measured Lite/Full calibration and timing evidence.
+`ea830d94af0ac49c5d88d86804153b318785a8be`. The earlier sweep identified
+[the calibration reader](https://github.com/Generous-Corp/pulp/pull/14330)
+but missed the product call documented above. The SDK also contains the
+[A2 streaming backend](https://github.com/Generous-Corp/pulp/blob/ea830d94af0ac49c5d88d86804153b318785a8be/core/gpu_audio/src/detail/a2_streaming_backend.hpp).
+Availability of these interfaces alone does not prove delivery.
 
-The authorized M5 signing owner is the next owner for PACE. The Keychain item
-`pulp-aax-pace-customer-number` was not found, and no wrap/GUID/config file was
-present in the known pilot or PACE directories. The approved route is
-sign-only, so Fusion and wraptool remain out of scope. Once the customer-number
-item and any sign-only configuration are provisioned, that owner must sign the
-corrected package and return the PACE verification receipt.
+The earlier signing check only tested one local credential location.
+The signing owner must verify the established sign-only route using the
+approved credential source. Fusion configuration is unnecessary.
 
 ## 2026-12-31 PR284 merged and benchmark harness rerun
 
