@@ -337,6 +337,9 @@ public:
     // attributed to the armed model if the rig changed during the window.
     bool singleRig = false;
     bool exportWindowFailed = false; // Frozen window verdict; not a raw schema field.
+    bool automaticExport = false;
+    bool lifecycleDetached = false; // Frozen at take, independent of worker scheduling.
+    std::uint64_t ticket = 0; // Internal ownership identity; not a raw schema field.
     std::unique_ptr<a2::CallbackWindow::Window> timing;
   };
   bool armA2Capture(std::uint64_t earliestNs, std::uint64_t expectedGeneration = 0,
@@ -348,7 +351,8 @@ public:
   void setCaptureEntryStamp(std::uint64_t ns) noexcept { captureEntryNs_.store(ns, std::memory_order_relaxed); }
   std::uint64_t captureEntryStamp() const noexcept { return captureEntryNs_.load(std::memory_order_relaxed); }
   std::unique_ptr<A2Capture> takeA2Capture(bool includePartial = false,
-      std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max());
+      std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max(),
+      std::uint64_t expectedTicket = 0, bool lifecycleDetached = false);
   // Opt-in diagnostic export. The worker owns serialization and disk I/O.
   bool enableA2CaptureExport(std::filesystem::path directory, std::string_view format);
 
@@ -1249,6 +1253,9 @@ private:
   std::string captureExportFormat_;
   std::int64_t captureExportInstanceId_ = 0;
   std::atomic<bool> captureExportEnabled_{false};
+  // 0 unset, 1 manual capture, 2 automatic exporter. Mode is fixed per instance.
+  std::atomic<std::uint8_t> captureExportMode_{0};
+  std::atomic<std::uint64_t> captureExportOwnedTicket_{0};
   std::atomic<std::uint64_t> captureExportReadyGeneration_{0};
   std::atomic<std::uint64_t> captureExportArmedGeneration_{0};
   std::atomic<bool> captureExportSuspended_{false};

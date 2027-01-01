@@ -204,6 +204,10 @@ public:
     const auto current = state_.load(std::memory_order_acquire);
     return phase(current) == Phase::Complete && failed(current);
   }
+  std::uint64_t activeTicket() const noexcept {
+    const auto current = state_.load(std::memory_order_acquire);
+    return phase(current) == Phase::Idle || phase(current) == Phase::Control ? 0 : ticket(current);
+  }
 
   // One audio writer. The token remains on the callback stack. An early
   // return keeps an invalid entry instead of silently skipping a callback.

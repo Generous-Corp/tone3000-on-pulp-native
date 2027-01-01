@@ -648,8 +648,10 @@ writable. Before the worker starts, the processor opens and validates every
 path component without following symlinks. The worker keeps that directory
 descriptor and uses it to create a private
 `a2-FORMAT-pPID-iINSTANCE/raw.json` file with exclusive creation. A short
-window is `raw.partial.json`; a full window with nonlive, protected, fallback,
-dropout, discontinuous or changing-rig observations is `raw.failed.json`.
+window is `raw.partial.json`; a full window detached by release, reprepare or
+destruction is `raw.failed.json` even if its rows are otherwise healthy. A full
+window with nonlive, protected, fallback, dropout, discontinuous or
+changing-rig observations is also `raw.failed.json`.
 These two names are diagnostic inputs, never successful raw captures. The audio
 callback records bounded scalar observations; serialization and file I/O run
 on the control worker. Four-lane Standalone uses the separate recorder below.
@@ -664,6 +666,10 @@ an in-flight callback finish after the deadline. If the worker retires while
 rows remain, release, reprepare or destruction takes and writes them from its
 control thread under a diagnostic filename. The pending handoff is exchanged
 atomically, so the worker and control side cannot write the same capture twice.
+The lifecycle disposition is recorded at detachment and does not depend on
+which side writes the file. A worker exports only the ticket it armed. Each
+processor instance selects manual or automatic capture mode once; a manual
+capture cannot use a retired automatic worker's export identity.
 The provider's delivery path
 state stays on the audio thread. Each single instance starts at its own next
 callback after live delivery. `TONE3000_A2_CAPTURE_START_SAMPLE` and the older

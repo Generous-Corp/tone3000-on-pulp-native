@@ -205,6 +205,9 @@ bool testShadowPlayed(const NamCpuKernelState& state) noexcept {
 struct NamStageTestAccess {
   using Read = Processor::RigRead;
   static bool captureWorkerRunning(const Processor& p) { return p.captureExportThread_.joinable(); }
+  static void forceManualCaptureModeForTest(Processor& p) {
+    p.captureExportMode_.store(1, std::memory_order_release);
+  }
   static void captureExportFault(Processor& p, int phase) {
     p.testCaptureExportFault_.store(phase, std::memory_order_release);
   }
@@ -240,6 +243,9 @@ struct NamStageTestAccess {
   }
   static bool captureWorkerEnabled(const Processor& p) {
     return p.captureExportEnabled_.load(std::memory_order_acquire);
+  }
+  static std::uint64_t captureOwnedTicket(const Processor& p) {
+    return p.captureExportOwnedTicket_.load(std::memory_order_acquire);
   }
   static void captureArmDeadlineMs(Processor& p, int ms) {
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
@@ -2909,6 +2915,97 @@ void checkIndependentWindowInterleavings() {
             << " healthy, " << failedNames << " failed, " << partialNames << " partial classifications\n";
 }
 
+void checkQueuedReprepare(const Bytes& bytes, const std::filesystem::path& base) {
+  const auto awaitArmed = [](Processor& processor, const char* detail) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (!Access::captureArmed(processor) && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    check(Access::captureArmed(processor), detail);
+  };
+  // Astra: the worker has already checked an empty queue when reprepare
+  // detaches a nonempty window. A new live activation cannot acquire a second
+  // ticket before the old partial is exported.
+  {
+    const auto directory = base.string() + "-queued-reprepare";
+    std::filesystem::create_directories(directory);
+    setenv("TONE3000_A2_CAPTURE_DIR", directory.c_str(), 1);
+    Host host(createTone3000Vst3);
+    unsetenv("TONE3000_A2_CAPTURE_DIR");
+    startObservedForResume(host, bytes, true, false);
+    auto& processor = static_cast<Processor&>(*host.processor());
+    Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
+    Access::suspendCaptureWorker(processor, false);
+    awaitArmed(processor, "queued reprepare control did not arm");
+    Access::captureHealthyDelivery(processor, true);
+    Access::captureAfterQueuePause(processor, true);
+    const auto pausedBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (!Access::captureAfterQueueReached(processor) && std::chrono::steady_clock::now() < pausedBy)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const bool paused = Access::captureAfterQueueReached(processor);
+    for (int block = 0; block < 40; ++block) processHostBlock(host, 64);
+    host.prepare(48000, 128, 2, 2);
+    slots.simulateNext = true;
+    for (int block = 0; block < 4; ++block) processHostBlock(host, 64);
+    Access::awaitIdle(processor);
+    Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
+    Access::captureAfterQueuePause(processor, false);
+    const auto retiredBy = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (Access::captureWorkerEnabled(processor) && std::chrono::steady_clock::now() < retiredBy)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    std::filesystem::path output;
+    for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+      const auto candidate = entry.path() / "raw.partial.json";
+      if (std::filesystem::is_regular_file(candidate)) output = candidate;
+    }
+    check(paused && !Access::captureWorkerEnabled(processor) && !Access::captureArmed(processor) &&
+          Access::captureWindowIdle(processor) && !output.empty(),
+          "queued old capture left a second window armed without a consumer");
+    std::ifstream input(output, std::ios::binary);
+    const auto raw = nlohmann::json::parse(input);
+    check(raw.at("callback_count") == 40, "queued reprepare lost the old partial window");
+  }
+}
+
+void checkCaptureModeIsolation(const Bytes& bytes, const std::filesystem::path& base) {
+  // A retired automatic exporter cannot be reused as a manual export route.
+  // The forced mode below probes ticket recovery even if mode exclusion were
+  // accidentally bypassed elsewhere.
+  {
+    const auto directory = base.string() + "-foreign-manual";
+    std::filesystem::create_directories(directory);
+    setenv("TONE3000_A2_CAPTURE_DIR", directory.c_str(), 1);
+    Host host(createTone3000Vst3);
+    unsetenv("TONE3000_A2_CAPTURE_DIR");
+    startObservedForResume(host, bytes, false, false);
+    auto& processor = static_cast<Processor&>(*host.processor());
+    Access::captureArmDeadlineMs(processor, 150);
+    const auto retiredBy = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (Access::captureWorkerEnabled(processor) && std::chrono::steady_clock::now() < retiredBy)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    check(!Access::captureWorkerEnabled(processor) && Access::stage(processor, 0).a2ProviderActive(),
+          "manual-after-retirement control lacked a prepared A2 rig");
+    check(!processor.armA2Capture(1), "manual capture armed after automatic worker retirement");
+    Access::forceManualCaptureModeForTest(processor);
+    check(processor.armA2Capture(1), "forced foreign manual control did not arm");
+    Access::captureHealthyDelivery(processor, true);
+    for (int block = 0; block < 512; ++block) processHostBlock(host, 64);
+    host.release();
+    check(std::filesystem::is_empty(directory),
+          "retired automatic exporter serialized a foreign manual ticket");
+  }
+  {
+    const auto directory = base.string() + "-manual-first";
+    std::filesystem::create_directories(directory);
+    Host host(createTone3000Vst3);
+    startObservedForResume(host, bytes, false, false);
+    auto& processor = static_cast<Processor&>(*host.processor());
+    check(processor.armA2Capture(1), "manual-first mode control could not arm");
+    check(!processor.enableA2CaptureExport(directory, "vst3") &&
+          !Access::captureWorkerRunning(processor),
+          "automatic export enabled after manual capture selected the instance mode");
+  }
+}
+
 void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path& base) {
   checkIndependentWindowInterleavings();
   using Factory = std::unique_ptr<pulp::format::Processor>(*)();
@@ -3601,48 +3698,58 @@ void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path
           std::filesystem::is_empty(lifecycleDirectory),
           "Empty lifecycle one-window attempt rearmed behind a later activation");
   }
-  // Astra: the worker has already checked an empty queue when reprepare
-  // detaches a nonempty window. A new live activation cannot acquire a second
-  // ticket before the old partial is exported.
-  {
-    const auto directory = base.string() + "-queued-reprepare";
+  checkQueuedReprepare(bytes, base);
+  // A lifecycle-detached full window has one diagnostic disposition whether
+  // queued before or after the worker's queue check, or drained by destruction.
+  for (int ordering = 0; ordering < 3; ++ordering) {
+    const auto directory = base.string() + "-full-lifecycle-" + std::to_string(ordering);
     std::filesystem::create_directories(directory);
-    setenv("TONE3000_A2_CAPTURE_DIR", directory.c_str(), 1);
-    Host host(createTone3000Vst3);
-    unsetenv("TONE3000_A2_CAPTURE_DIR");
-    startObservedForResume(host, bytes, true, false);
-    auto& processor = static_cast<Processor&>(*host.processor());
-    Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
-    Access::suspendCaptureWorker(processor, false);
-    awaitArmed(processor, "queued reprepare control did not arm");
-    Access::captureHealthyDelivery(processor, true);
-    Access::captureAfterQueuePause(processor, true);
-    const auto pausedBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
-    while (!Access::captureAfterQueueReached(processor) && std::chrono::steady_clock::now() < pausedBy)
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    const bool paused = Access::captureAfterQueueReached(processor);
-    for (int block = 0; block < 40; ++block) processHostBlock(host, 64);
-    host.prepare(48000, 128, 2, 2);
-    slots.simulateNext = true;
-    for (int block = 0; block < 4; ++block) processHostBlock(host, 64);
-    Access::awaitIdle(processor);
-    Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
-    Access::captureAfterQueuePause(processor, false);
-    const auto retiredBy = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (Access::captureWorkerEnabled(processor) && std::chrono::steady_clock::now() < retiredBy)
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    std::filesystem::path output;
-    for (const auto& entry : std::filesystem::directory_iterator(directory)) {
-      const auto candidate = entry.path() / "raw.partial.json";
-      if (std::filesystem::is_regular_file(candidate)) output = candidate;
+    {
+      setenv("TONE3000_A2_CAPTURE_DIR", directory.c_str(), 1);
+      Host host(createTone3000Vst3);
+      unsetenv("TONE3000_A2_CAPTURE_DIR");
+      startObservedForResume(host, bytes, true, false);
+      auto& processor = static_cast<Processor&>(*host.processor());
+      Access::observeCaptureDeliveryForTest(processor, {.gpuBlocks = 1, .live = true});
+      Access::suspendCaptureWorker(processor, false);
+      awaitArmed(processor, "full lifecycle control did not arm");
+      const auto owned = Access::captureOwnedTicket(processor);
+      check(owned && !processor.takeA2Capture(
+          true, std::chrono::steady_clock::time_point::max(), owned + 1),
+          "automatic worker collected a window with a foreign ticket");
+      Access::captureHealthyDelivery(processor, true);
+      if (ordering == 0) Access::suspendCaptureWorker(processor, true);
+      else {
+        Access::captureAfterQueuePause(processor, true);
+        const auto pausedBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        while (!Access::captureAfterQueueReached(processor) &&
+               std::chrono::steady_clock::now() < pausedBy)
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        check(Access::captureAfterQueueReached(processor), "full lifecycle worker missed queue checkpoint");
+      }
+      for (int block = 0; block < 512; ++block) processHostBlock(host, 64);
+      if (ordering != 2) {
+        host.release();
+        if (ordering == 1) Access::captureAfterQueuePause(processor, false);
+      }
     }
-    check(paused && !Access::captureWorkerEnabled(processor) && !Access::captureArmed(processor) &&
-          Access::captureWindowIdle(processor) && !output.empty(),
-          "queued old capture left a second window armed without a consumer");
-    std::ifstream input(output, std::ios::binary);
+    std::vector<std::filesystem::path> files;
+    const auto writtenBy = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    do {
+      files.clear();
+      for (const auto& entry : std::filesystem::recursive_directory_iterator(directory))
+        if (entry.is_regular_file()) files.push_back(entry.path());
+      if (!files.empty()) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    } while (std::chrono::steady_clock::now() < writtenBy);
+    check(files.size() == 1 && files.front().filename() == "raw.failed.json",
+          "healthy lifecycle-detached full window changed filename with queue ordering");
+    std::ifstream input(files.front(), std::ios::binary);
     const auto raw = nlohmann::json::parse(input);
-    check(raw.at("callback_count") == 40, "queued reprepare lost the old partial window");
+    check(raw.at("callback_count") == 512 && raw.at("callbacks").size() == 512,
+          "lifecycle-disposed full window lost or duplicated rows");
   }
+  checkCaptureModeIsolation(bytes, base);
 #if !defined(_WIN32)
   {
   const auto swapDirectory = base.string() + "-swap";
@@ -5243,7 +5350,7 @@ int main(int argc, char** argv) {
     check(argc == 2 || argc == 3,
           "Supply a new preset path and optionally capture, capture-io, pdc, held, history, loss, toggle, tier, preset, preset-reserve, control-history, mix-preset, eq-history, concurrent, process-clock, observed, idle-resume, stale-tier, fifth, history-reserve, history-cpu, fifth-undo, fifth-preset, fifth-guard, refused-preset or ineligible");
     const std::string_view which = argc == 3 ? argv[2] : "";
-    check(which.empty() || which == "capture" || which == "capture-io" || which == "pdc" || which == "held" || which == "history" || which == "loss" || which == "toggle" ||
+    check(which.empty() || which == "capture" || which == "capture-io" || which == "capture-io-queued" || which == "capture-io-foreign" || which == "pdc" || which == "held" || which == "history" || which == "loss" || which == "toggle" ||
           which == "tier" || which == "preset" || which == "preset-reserve" ||
           which == "control-history" || which == "mix-preset" || which == "eq-history" ||
           which == "concurrent" || which == "process-clock" ||
@@ -5263,6 +5370,16 @@ int main(int argc, char** argv) {
       const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
       checkAutomaticCaptureExport(bytes, std::filesystem::absolute(
           std::filesystem::path(argv[1]).parent_path() / ("capture-io-" + std::to_string(nonce))));
+    }
+    if (which == "capture-io-queued") {
+      const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+      checkQueuedReprepare(bytes, std::filesystem::absolute(
+          std::filesystem::path(argv[1]).parent_path() / ("capture-io-queued-" + std::to_string(nonce))));
+    }
+    if (which == "capture-io-foreign") {
+      const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+      checkCaptureModeIsolation(bytes, std::filesystem::absolute(
+          std::filesystem::path(argv[1]).parent_path() / ("capture-io-foreign-" + std::to_string(nonce))));
     }
     if (which.empty() || which == "pdc") checkParallelPdc(bytes);
     if (which.empty() || which == "tier") {

@@ -104,8 +104,10 @@ void checkWindowStateInterleavings() {
     Recorder window;
     require(window.arm(1, 48000, 128), "stale failure arm failed");
     bool switched = false;
+    bool once = false;
     markFailureHook = [&] {
-      markFailureHook = nullptr;
+      if (once) return;
+      once = true;
       auto old = window.take(true);
       switched = old && old->count == 0 && window.arm(1, 48000, 128);
     };
