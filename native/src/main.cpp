@@ -25,8 +25,8 @@ void startupLane(t3k::Processor& processor, const std::filesystem::path& model,
 
 std::unique_ptr<pulp::format::Processor> createStandalone() {
   if (!launch.quad()) {
-    auto processor = std::make_unique<t3k::Processor>();
-    startupLane(*processor, launch.model, launch.cabinet);
+    auto processor = createTone3000Standalone();
+    startupLane(static_cast<t3k::Processor&>(*processor), launch.model, launch.cabinet);
     return processor;
   }
   auto processor = std::make_unique<t3k::QuadProcessor>(t3k::QuadProcessor::Options{launch.heardLane});

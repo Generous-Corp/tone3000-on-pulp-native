@@ -1,4 +1,5 @@
 #include "Processor.hpp"
+#include "A2CaptureExport.hpp"
 #include "A2ModelIdentity.hpp"
 #if defined(T3K_HAS_A2_MEASURED_TIMING_APPROVALS)
 #include T3K_A2_MEASURED_TIMING_HEADER
@@ -13,11 +14,24 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cerrno>
+#include <cstdlib>
 #include <fstream>
+#include <new>
 #include <thread>
 #include <type_traits>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace t3k {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+void armCaptureAllocationFailureForTest(int phase) noexcept;
+#endif
 namespace {
 
 #if defined(T3K_HAS_A2_MEASURED_TIMING_APPROVALS)
@@ -30,6 +44,56 @@ namespace {
 bool supportsGpuHostRate(double rate) noexcept {
   return rate == 44100.0 || rate == ChainRate::baseRate || rate == 96000.0;
 }
+
+#if !defined(_WIN32)
+class CaptureFd {
+public:
+  explicit CaptureFd(int fd = -1) noexcept : fd_(fd) {}
+  ~CaptureFd() { if (fd_ >= 0) ::close(fd_); }
+  CaptureFd(const CaptureFd&) = delete;
+  CaptureFd& operator=(const CaptureFd&) = delete;
+  CaptureFd(CaptureFd&& other) noexcept : fd_(std::exchange(other.fd_, -1)) {}
+  CaptureFd& operator=(CaptureFd&& other) noexcept {
+    if (this != &other) {
+      if (fd_ >= 0) ::close(fd_);
+      fd_ = std::exchange(other.fd_, -1);
+    }
+    return *this;
+  }
+  int get() const noexcept { return fd_; }
+  int release() noexcept { return std::exchange(fd_, -1); }
+private:
+  int fd_;
+};
+
+int openCaptureDirectory(const std::filesystem::path& directory) {
+  if (!directory.is_absolute()) return -1;
+  CaptureFd current(::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+  if (current.get() < 0) return -1;
+  for (const auto& component : directory.relative_path()) {
+    const auto name = component.string();
+    if (name.empty() || name == "." || name == "..") return -1;
+    CaptureFd next(::openat(current.get(), name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (next.get() < 0) return -1;
+    current = std::move(next);
+  }
+  struct stat status {};
+  if (::fstat(current.get(), &status) != 0 || !S_ISDIR(status.st_mode) ||
+      status.st_uid != ::geteuid() || (status.st_mode & 0022) != 0) return -1;
+  return current.release();
+}
+
+bool writeCaptureBytes(int fd, const std::string& bytes) noexcept {
+  std::size_t offset = 0;
+  while (offset < bytes.size()) {
+    const auto count = ::write(fd, bytes.data() + offset, bytes.size() - offset);
+    if (count < 0 && errno == EINTR) continue;
+    if (count <= 0) return false;
+    offset += static_cast<std::size_t>(count);
+  }
+  return true;
+}
+#endif
 
 constexpr std::array<uint8_t, 4> blockNamesTag{'T', '3', 'N', '1'};
 constexpr std::array<uint8_t, 4> blockArtworkTag{'T', '3', 'N', '2'};
@@ -455,9 +519,143 @@ bool Processor::retryA2(const std::bitset<maxBlocks>& pending, a2::ObservedBlock
   return true;
 }
 
-Processor::~Processor() { stopA2Observation(); }
+Processor::~Processor() {
+  stopA2CaptureExport();
+  stopA2Observation();
+}
+
+bool Processor::enableA2CaptureExport(std::filesystem::path directory, std::string_view format) {
+  // This is only called from an explicit host opt-in, before playback.
+  if (captureExportThread_.joinable() || directory.empty() ||
+      (format != "vst3" && format != "au" && format != "clap" && format != "aax" &&
+       format != "standalone")) return false;
+#if defined(_WIN32)
+  return false; // The release capture path is macOS only; no insecure pathname fallback.
+#else
+  try {
+    captureExportDirectoryFd_ = openCaptureDirectory(directory);
+    if (captureExportDirectoryFd_ < 0) return false;
+    captureExportFormat_ = format;
+    static std::atomic<std::int64_t> nextInstance{0};
+    captureExportInstanceId_ = ++nextInstance;
+    captureExportThread_ = std::thread([this] { runA2CaptureExport(); });
+    return true;
+  } catch (...) {
+    if (captureExportDirectoryFd_ >= 0) ::close(captureExportDirectoryFd_);
+    captureExportDirectoryFd_ = -1;
+    return false;
+  }
+#endif
+}
+
+void Processor::queueA2CaptureExport(std::unique_ptr<A2Capture> capture) noexcept {
+  // A host can stop or reprepare after arm but before the first callback.
+  // That empty interval is not a trace; leave the worker alive for the next
+  // activation. Nonempty failed/partial windows are still handed off.
+  if (!capture || !capture->timing || capture->timing->count == 0) return;
+  try {
+    std::lock_guard lock(captureExportMutex_);
+    if (!captureExportPending_) captureExportPending_ = std::move(capture);
+    captureExportWake_.notify_one();
+  } catch (...) {}
+}
+
+void Processor::stopA2CaptureExport() noexcept {
+  if (!captureExportThread_.joinable()) return;
+  captureExportSuspended_.store(true, std::memory_order_release);
+  {
+    std::lock_guard lock(captureExportMutex_);
+    captureExportStop_ = true;
+  }
+  captureExportWake_.notify_one();
+  captureExportThread_.join();
+#if !defined(_WIN32)
+  if (captureExportDirectoryFd_ >= 0) ::close(captureExportDirectoryFd_);
+  captureExportDirectoryFd_ = -1;
+#endif
+}
+
+void Processor::runA2CaptureExport() noexcept {
+  const auto warn = []() noexcept {
+    try { pulp::runtime::log_warn("TONE3000 A2 raw capture export failed"); } catch (...) {}
+  };
+  try {
+    bool armed = false;
+    std::unique_ptr<A2Capture> captured;
+    for (;;) {
+      {
+        std::lock_guard lock(captureExportMutex_);
+        if (captureExportPending_) captured = std::move(captureExportPending_);
+        if (captureExportStop_ || captured) break;
+      }
+      if (!captureExportSuspended_.load(std::memory_order_acquire)) {
+        if (!armed) {
+          const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+              std::chrono::steady_clock::now().time_since_epoch()).count();
+          armed = now > 0 && armA2Capture(static_cast<std::uint64_t>(now));
+        } else if ((captured = takeA2Capture())) {
+          break;
+        } else {
+          // A host reprepare can cancel an armed window before its first row.
+          // In that case there is no partial trace to queue; arm the next rig.
+          std::lock_guard lock(rigMutex_);
+          if (!activeCapture_) armed = false;
+        }
+      }
+      std::unique_lock lock(captureExportMutex_);
+      captureExportWake_.wait_for(lock, std::chrono::milliseconds(25), [this] {
+        return captureExportStop_ || captureExportPending_ != nullptr;
+      });
+    }
+    if (!captured && armed) captured = takeA2Capture(true);
+    if (!captured || !captured->timing || captured->timing->count == 0) return;
+#if defined(_WIN32)
+    return;
+#else
+    const auto processId = static_cast<std::int64_t>(getpid());
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    const auto fault = [](int phase, void* context) {
+      auto& armed = static_cast<Processor*>(context)->testCaptureExportFault_;
+      int expected = phase;
+      if (armed.compare_exchange_strong(expected, 0)) {
+        if (phase == 7) armCaptureAllocationFailureForTest(phase);
+        else throw std::bad_alloc();
+      }
+    };
+    const auto raw = exportA2CaptureText(*captured, processId, captureExportInstanceId_, fault, this);
+    fault(4, this); // after text construction, before its cleanup
+#else
+    const auto raw = exportA2CaptureText(*captured, processId, captureExportInstanceId_);
+#endif
+    if (!raw) { warn(); return; }
+    const auto folder = "a2-" + captureExportFormat_ + "-p" + std::to_string(processId) +
+                        "-i" + std::to_string(captureExportInstanceId_);
+    if (::mkdirat(captureExportDirectoryFd_, folder.c_str(), 0700) != 0) { warn(); return; }
+    CaptureFd folderFd(::openat(captureExportDirectoryFd_, folder.c_str(),
+                                O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (folderFd.get() < 0 || ::fchmod(folderFd.get(), 0700) != 0) { warn(); return; }
+    CaptureFd output(::openat(folderFd.get(), "raw.json.partial",
+                              O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+    if (output.get() < 0 || ::fchmod(output.get(), 0600) != 0) { warn(); return; }
+    if (!writeCaptureBytes(output.get(), *raw) || ::fsync(output.get()) != 0 ||
+        ::linkat(folderFd.get(), "raw.json.partial", folderFd.get(), "raw.json", 0) != 0) {
+      warn(); // Preserve a failed partial file for diagnosis.
+      return;
+    }
+    if (::unlinkat(folderFd.get(), "raw.json.partial", 0) != 0) warn();
+#endif
+  } catch (...) {
+    // Optional evidence must never affect host playback or destruction.
+    warn();
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    testCaptureExportCaught_.fetch_add(1, std::memory_order_release);
+#endif
+  }
+}
 
 void Processor::release() {
+  captureExportSuspended_.store(true, std::memory_order_release);
+  if (captureExportThread_.joinable()) queueA2CaptureExport(takeA2Capture(true));
   // No rendering during release. Stop any pending promotion before host
   // deactivation and invalidate observations from this activation.
   {
@@ -711,7 +909,8 @@ void Processor::updateLatency() {
 
 bool Processor::armA2Capture(std::uint64_t earliestNs) {
   std::lock_guard lock(rigMutex_);
-  if (!earliestNs || activeCapture_ || !observeHost_ || !rigPrepared_ || !rig_->gpuRequested ||
+  if (!earliestNs || captureExportSuspended_.load(std::memory_order_acquire) ||
+      activeCapture_ || !observeHost_ || !rigPrepared_ || !rig_->gpuRequested ||
       !rig_->hasA2Gpu || rig_->route || rig_->blocks.size() != 1 || !supportsGpuHostRate(rigRate_))
     return false;
   const auto shape = controlShape();
@@ -720,16 +919,40 @@ bool Processor::armA2Capture(std::uint64_t earliestNs) {
   const auto& asset = *std::get<ModelAsset>(block.asset);
   const auto status = asset.stage.a2Status();
   if (!asset.stage.a2Prepared() || !status.providerActive || !status.tier) return false;
-  const auto& bytes = *asset.bytes;
-  const auto selected = importA2Model(bytes, block.settings.modelSize);
-  if (!selected || status.tier->index != selected->index || status.tier->kind != selected->kind)
-    return false;
+  // The provider request already bound the selected tier and artifact digest
+  // while preparing the rig. Do not parse NAM JSON on the export worker.
+  const auto modelId = asset.stage.a2CaptureModelId();
+  const auto artifactSha = asset.stage.a2CaptureArtifactSha();
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  const auto fault = [&](int phase) {
+    int expected = phase;
+    if (testCaptureExportFault_.compare_exchange_strong(expected, 0))
+      armCaptureAllocationFailureForTest(phase);
+  };
+#endif
+  const auto tier = status.tier->kind == A2Model::Kind::Lite ? "tone3000-a2-lite-" : "tone3000-a2-full-";
+  const auto prefix = std::string(tier) + std::to_string(status.tier->index) + "-";
+  if (!modelId.starts_with(prefix) || modelId.size() != prefix.size() + 64 ||
+      artifactSha.size() != 64) return false;
   auto result = std::make_unique<A2Capture>();
   result->rigGeneration = rig_->captureGeneration;
-  result->child = selected->index;
-  result->modelId = a2TierId(*selected);
-  result->modelSha256 = pulp::runtime::sha256_hex(bytes.data(), bytes.size());
+  result->child = status.tier->index;
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  fault(5); // immediately before allocating the selected model ID string
+#endif
+  result->modelId = modelId;
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  fault(6); // immediately before allocating the artifact digest string
+#endif
+  result->modelSha256 = artifactSha;
   result->calibration = asset.stage.a2AdmissionId();
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  // The simulated provider has no record. Exercise recordId validation only
+  // for the targeted fault case with a syntactically valid diagnostic ID.
+  if (testCaptureExportFault_.load(std::memory_order_acquire) == 7)
+    result->calibration = status.tier->kind == A2Model::Kind::Lite
+        ? "Mac17,7-26C62-lite.json" : "Mac17,7-26C62-full.json";
+#endif
   result->worker = status.worker;
   result->addedLatency = gpuHostLatency();
   result->reportedLatency = latency_samples();
@@ -999,6 +1222,8 @@ void Processor::prepareRestoredRig(Rig& rig, bool preset) {
 }
 
 void Processor::prepareRig(double rate, int frames, int conversionLatency) {
+  captureExportSuspended_.store(true, std::memory_order_release);
+  if (captureExportThread_.joinable()) queueA2CaptureExport(takeA2Capture(true));
   std::lock_guard lock(rigMutex_);
   cancelA2Capture();
   observedBlock_.reset();
@@ -1020,6 +1245,7 @@ void Processor::prepareRig(double rate, int frames, int conversionLatency) {
     prepareBlock(*rig_, block, rig_->gpuRequested && !rig_->route);
   rig_->updateGpuDelay();
   rigPrepared_ = true;
+  captureExportSuspended_.store(false, std::memory_order_release);
   scheduleA2Observation();
   updateTail();
   updateLatency();
@@ -2077,3 +2303,24 @@ bool Processor::restoreRigState(std::span<const uint8_t> bytes, RigChange change
 std::unique_ptr<pulp::format::Processor> createTone3000() {
   return std::make_unique<t3k::Processor>();
 }
+
+namespace {
+std::unique_ptr<pulp::format::Processor> createTone3000Capture(std::string_view format) {
+  auto processor = std::make_unique<t3k::Processor>();
+  // No directory means no capture thread and no evidence I/O in ordinary sessions.
+  if (const char* directory = std::getenv("TONE3000_A2_CAPTURE_DIR"); directory && *directory)
+    try {
+      if (!processor->enableA2CaptureExport(directory, format))
+        pulp::runtime::log_warn("TONE3000 A2 capture directory is unavailable");
+    } catch (...) {
+      try { pulp::runtime::log_warn("TONE3000 A2 capture directory is unavailable"); } catch (...) {}
+    }
+  return processor;
+}
+} // namespace
+
+std::unique_ptr<pulp::format::Processor> createTone3000Vst3() { return createTone3000Capture("vst3"); }
+std::unique_ptr<pulp::format::Processor> createTone3000Au() { return createTone3000Capture("au"); }
+std::unique_ptr<pulp::format::Processor> createTone3000Clap() { return createTone3000Capture("clap"); }
+std::unique_ptr<pulp::format::Processor> createTone3000Aax() { return createTone3000Capture("aax"); }
+std::unique_ptr<pulp::format::Processor> createTone3000Standalone() { return createTone3000Capture("standalone"); }

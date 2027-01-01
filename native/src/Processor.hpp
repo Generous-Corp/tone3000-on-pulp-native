@@ -345,6 +345,8 @@ public:
   void setCaptureEntryStamp(std::uint64_t ns) noexcept { captureEntryNs_.store(ns, std::memory_order_relaxed); }
   std::uint64_t captureEntryStamp() const noexcept { return captureEntryNs_.load(std::memory_order_relaxed); }
   std::unique_ptr<A2Capture> takeA2Capture(bool includePartial = false);
+  // Opt-in diagnostic export. The worker owns serialization and disk I/O.
+  bool enableA2CaptureExport(std::filesystem::path directory, std::string_view format);
 
   void setGpuRequested(bool requested);
   // Control/UI idle service for a retry deferred by retired-reader quiescence.
@@ -514,13 +516,17 @@ public:
       auto& row = capture.block();
       row.hostTimeNs = context.host_time_ns;
       row.hostTimeValid = context.has_transport(pulp::format::TransportField::HostTime);
-      row.positionValid = context.has_transport(pulp::format::TransportField::SamplePosition);
       row.position = context.position_samples;
+      row.positionValid = context.has_transport(pulp::format::TransportField::SamplePosition);
+      row.steadySample = context.timing.steady_sample;
+      row.steadySampleValid = context.timing.has_steady_sample;
+      row.timingDiscontinuity = context.timing.discontinuity;
       row.rigGeneration = read.rig->captureGeneration;
       row.sampleRate = context.sample_rate;
       row.frames = output.num_samples();
       row.realtime = realtimeBlock;
-      row.discontinuity = context.reset_requested || context.transport_jump || context.is_bypassed ||
+      row.discontinuity = context.timing.discontinuity || context.reset_requested ||
+                          context.transport_jump || context.is_bypassed ||
                           context.is_tail_drain;
       row.before = captureDelivery(*read.rig);
     }
@@ -1149,6 +1155,9 @@ private:
   }
   void scheduleA2Observation() noexcept;
   void stopA2Observation() noexcept;
+  void stopA2CaptureExport() noexcept;
+  void queueA2CaptureExport(std::unique_ptr<A2Capture> capture) noexcept;
+  void runA2CaptureExport() noexcept;
   static std::optional<HistoryKey> continuousEditKey(std::size_t index, const BlockSettings& before,
                                                      const BlockSettings& after);
   bool restoreRigState(std::span<const uint8_t> bytes, RigChange change);
@@ -1187,6 +1196,19 @@ private:
   a2::CallbackWindow callbackWindow_;
   std::atomic<std::uint64_t> captureEntryNs_{0};
   std::unique_ptr<A2Capture> activeCapture_; // Control only, guarded by rigMutex_.
+  int captureExportDirectoryFd_ = -1; // Retained trusted directory, never reopened by pathname.
+  std::string captureExportFormat_;
+  std::int64_t captureExportInstanceId_ = 0;
+  std::atomic<bool> captureExportSuspended_{false};
+  std::mutex captureExportMutex_;
+  std::condition_variable captureExportWake_;
+  std::unique_ptr<A2Capture> captureExportPending_;
+  bool captureExportStop_ = false;
+  std::thread captureExportThread_;
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  std::atomic<int> testCaptureExportFault_{0};
+  std::atomic<int> testCaptureExportCaught_{0};
+#endif
   std::uint64_t captureGeneration_ = 0;
   double rigRate_ = 48000.0;
   int rigFrames_ = 128;
@@ -1259,3 +1281,8 @@ private:
 }  // namespace t3k
 
 std::unique_ptr<pulp::format::Processor> createTone3000();
+std::unique_ptr<pulp::format::Processor> createTone3000Vst3();
+std::unique_ptr<pulp::format::Processor> createTone3000Au();
+std::unique_ptr<pulp::format::Processor> createTone3000Clap();
+std::unique_ptr<pulp::format::Processor> createTone3000Aax();
+std::unique_ptr<pulp::format::Processor> createTone3000Standalone();

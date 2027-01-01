@@ -6,6 +6,7 @@
 #error "This test needs its own Processor.cpp compiled with T3K_TEST_A2_HANDOFF"
 #endif
 #include "src/Processor.hpp"
+#include "src/A2CaptureExport.hpp"
 #include "src/A2ModelIdentity.hpp"
 #include "src/GpuStatusText.hpp"
 #include "src/A2GpuLease.hpp"
@@ -18,13 +19,16 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <future>
 #include <limits>
 #include <map>
 #include <memory>
+#include <new>
 #include <optional>
 #include <iostream>
 #include <stdexcept>
@@ -33,6 +37,30 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+namespace {
+thread_local int failNextCaptureAllocationPhase = 0;
+thread_local int observeNextCaptureAllocationPhase = 0;
+std::array<std::atomic<int>, 8> actualCaptureAllocationFailures{};
+std::array<std::atomic<std::size_t>, 8> actualCaptureAllocationSizes{};
+std::array<std::atomic<std::size_t>, 8> observedCaptureAllocationSizes{};
+}
+
+// Only this headless test binary replaces allocation. The capture worker arms
+// this thread-local one-shot immediately before the targeted real allocation.
+void* operator new(std::size_t size) {
+  if (const int phase = std::exchange(failNextCaptureAllocationPhase, 0)) {
+    actualCaptureAllocationSizes[phase].store(size, std::memory_order_relaxed);
+    actualCaptureAllocationFailures[phase].fetch_add(1, std::memory_order_relaxed);
+    throw std::bad_alloc();
+  }
+  if (const int phase = std::exchange(observeNextCaptureAllocationPhase, 0))
+    observedCaptureAllocationSizes[phase].store(size, std::memory_order_relaxed);
+  if (void* memory = std::malloc(size ? size : 1)) return memory;
+  throw std::bad_alloc();
+}
+void operator delete(void* memory) noexcept { std::free(memory); }
+void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
 
 namespace {
 using Bytes = std::vector<std::uint8_t>;
@@ -124,6 +152,13 @@ void Stream::finishedTeardown() noexcept {
 } // namespace
 
 namespace t3k {
+void armCaptureAllocationFailureForTest(int phase) noexcept { failNextCaptureAllocationPhase = phase; }
+int captureAllocationFailureCountForTest(int phase) noexcept {
+  return actualCaptureAllocationFailures[phase].load(std::memory_order_relaxed);
+}
+std::size_t captureAllocationFailureSizeForTest(int phase) noexcept {
+  return actualCaptureAllocationSizes[phase].load(std::memory_order_relaxed);
+}
 // Only the test control thread sets this hook. The callback never waits.
 thread_local std::function<void(TestParkPoint)> parkPointHook;
 void testParkPoint(TestParkPoint point) {
@@ -169,6 +204,33 @@ bool testShadowPlayed(const NamCpuKernelState& state) noexcept {
 
 struct NamStageTestAccess {
   using Read = Processor::RigRead;
+  static bool captureWorkerRunning(const Processor& p) { return p.captureExportThread_.joinable(); }
+  static void captureExportFault(Processor& p, int phase) {
+    p.testCaptureExportFault_.store(phase, std::memory_order_release);
+  }
+  static int pendingCaptureExportFault(const Processor& p) {
+    return p.testCaptureExportFault_.load(std::memory_order_acquire);
+  }
+  static int captureExportCaught(const Processor& p) {
+    return p.testCaptureExportCaught_.load(std::memory_order_acquire);
+  }
+  static int actualCaptureAllocationFailures(int phase) {
+    return captureAllocationFailureCountForTest(phase);
+  }
+  static std::size_t actualCaptureAllocationSize(int phase) {
+    return captureAllocationFailureSizeForTest(phase);
+  }
+  static void suspendCaptureWorker(Processor& p, bool suspend) {
+    p.captureExportSuspended_.store(suspend, std::memory_order_release);
+  }
+  static bool captureArmed(const Processor& p) {
+    std::lock_guard lock(p.rigMutex_);
+    return p.activeCapture_ != nullptr;
+  }
+  static void cancelCapture(Processor& p) {
+    std::lock_guard lock(p.rigMutex_);
+    p.cancelA2Capture();
+  }
   static std::unique_ptr<Processor> fixedProcessor() {
     auto p = std::make_unique<Processor>(std::string{});
     p->observeHost_ = false;
@@ -355,7 +417,7 @@ struct NamStageTestAccess {
   }
 
   static std::unique_ptr<GpuNam> standIn(std::span<const uint8_t> bytes, uint32_t lead,
-                                         size_t child, nam::DSP& cpu) {
+                                         size_t child, nam::DSP& cpu, float modelSize) {
     const auto free = std::ranges::find(slots.streams, false, &Stream::taken);
     check(free != slots.streams.end(), "No free simulated transport");
     free->taken = true;
@@ -373,6 +435,10 @@ struct NamStageTestAccess {
       node->state_ = GpuNam::makeCpuState(cpu, &*free);
       node->reserveOnly_ = false;
       node->a2_ = node->a2Activated_ = true;
+      const auto selected = importA2Model(bytes, modelSize);
+      check(selected && selected->index == child, "Simulated tier identity changed");
+      node->a2CaptureModelId_ = a2TierId(*selected);
+      node->a2CaptureArtifactSha_ = pulp::runtime::sha256_hex(bytes.data(), bytes.size());
     }
     return node;
   }
@@ -463,7 +529,7 @@ struct NamStageTestAccess {
   }
 };
 
-std::unique_ptr<GpuNam> a2::Host::prepare(double rate, int frames, float, nam::DSP& cpu,
+std::unique_ptr<GpuNam> a2::Host::prepare(double rate, int frames, float modelSize, nam::DSP& cpu,
                                           std::span<const uint8_t> bytes, A2RuntimeConfig config,
                                           NamShadowObserver*) {
   const auto prepared = prepareCallbackTiming(rate, frames, cpu.GetExpectedSampleRate());
@@ -484,7 +550,7 @@ std::unique_ptr<GpuNam> a2::Host::prepare(double rate, int frames, float, nam::D
   }
   check(++slots.live <= A2GpuLease::capacity, "Fifth start");
   ++slots.starts;
-  auto node = NamStageTestAccess::standIn(bytes, config.lead, status_.tier->index, cpu);
+  auto node = NamStageTestAccess::standIn(bytes, config.lead, status_.tier->index, cpu, modelSize);
   check(bool(node), "Could not construct CPU stand-in");
   if (auto hook = std::exchange(slots.duringStart, {})) hook();
   if (slots.failStart) {
@@ -2302,12 +2368,13 @@ void checkObservedIdle(const Bytes& bytes) {
   }
 }
 
-void startObservedForResume(Host& host, const Bytes& bytes) {
+void startObservedForResume(Host& host, const Bytes& bytes, bool pauseCapture = false) {
   auto& p = static_cast<Processor&>(*host.processor());
   const auto initial = slots.live;
   p.loadCatalogAsset(bytes, true, false);
   p.setGpuRequested(true);
   host.prepare(48000, 128, 2, 2);
+  if (pauseCapture) Access::suspendCaptureWorker(p, true);
   slots.simulateNext = true;
   for (int i = 0; i < 4; ++i) processHostBlock(host, 64);
   Access::awaitIdle(p);
@@ -2315,6 +2382,76 @@ void startObservedForResume(Host& host, const Bytes& bytes) {
   processHostBlock(host, 64); // Preserve half a quantum across the swap.
   check(slots.live == initial + 1 && Access::stage(p, 0).a2ProviderActive() &&
         Access::observation(p) && p.latency_samples() == delay, "Missing confirmed A2 stage");
+}
+
+void checkA2CaptureExport(const Processor::A2Capture& capture) {
+  constexpr std::int64_t instance = 9'007'199'254'740'993LL;
+  const auto raw = t3k::exportA2Capture(capture, 37, instance);
+  const auto text = t3k::exportA2CaptureText(capture, 37, instance);
+  check(bool(text), "Streaming worker refused a valid capture");
+  const auto streamed = nlohmann::json::parse(*text);
+  check(streamed == raw,
+        "Streaming worker export changed the raw field set");
+  for (int phase : {1, 2, 3}) {
+    if (phase == 2 && capture.timing->count == 0) continue;
+    const auto fail = [](int checkpoint, void* context) {
+      if (checkpoint == *static_cast<int*>(context)) throw std::bad_alloc();
+    };
+    bool caught = false;
+    try {
+      const auto discarded = t3k::exportA2CaptureText(capture, 37, instance, fail, &phase);
+      (void)discarded;
+    } catch (const std::bad_alloc&) { caught = true; }
+    check(caught, "Allocation failure escaped streaming capture cleanup");
+  }
+  const auto& window = *capture.timing;
+  // Check the entire field set. Even a full trace supplies no schedule, audio or verdict.
+  check(raw.size() == 20 && raw.at("schema") == "tone3000.raw-a2-capture.v1" &&
+        raw.at("clock_domain") == "cxx_steady_clock_ns" && raw.at("schedule_valid") == false &&
+        raw.at("process_id") == 37 && raw.at("instance_id").is_number_integer() &&
+        raw.at("instance_id") == instance && raw.at("rig_generation") == capture.rigGeneration &&
+        raw.at("single_rig") == capture.singleRig && raw.at("selected_child_index") == capture.child &&
+        raw.at("model_id") == capture.modelId && raw.at("model_sha256") == capture.modelSha256 &&
+        raw.at("calibration_id") == "" && raw.at("worker_mode") == "none" &&
+        raw.at("added_latency_samples") == capture.addedLatency &&
+        raw.at("reported_pdc_samples") == capture.reportedLatency && raw.at("earliest_ns") == window.earliestNs &&
+        raw.at("sample_rate") == window.rate && raw.at("block_size") == window.frames &&
+        raw.at("target_count") == window.target && raw.at("callback_count") == window.count &&
+        raw.at("callbacks").is_array() && raw.at("callbacks").size() == window.count,
+        "Raw export changed the window, identity or simulated qualification");
+  const auto matches = [](const nlohmann::json& value, const t3k::a2::CallbackWindow::Delivery& d) {
+    return value.size() == 6 && value.at("gpu_blocks") == d.gpuBlocks &&
+           value.at("fallback_blocks") == d.fallbackBlocks && value.at("dropouts") == d.dropouts &&
+           value.at("protected_cpu_blocks") == d.protectedCpuBlocks &&
+           value.at("live") == d.live && value.at("protected_audio") == d.protectedAudio;
+  };
+  for (std::size_t i = 0; i < window.count; ++i) {
+    const auto& row = window.blocks[i];
+    const auto& value = raw.at("callbacks").at(i);
+    check(std::isfinite(row.sampleRate) ?
+              streamed.at("callbacks").at(i).at("sample_rate").is_number_float() :
+              streamed.at("callbacks").at(i).at("sample_rate").is_null(),
+          "Streaming export changed the observed rate type");
+    check(value.size() == 21 && value.at("monotonic_start_ns").is_number_integer() &&
+          value.at("monotonic_end_ns").is_number_integer() && value.at("monotonic_start_ns") == row.startNs &&
+          value.at("monotonic_end_ns") == row.endNs && value.at("local_callback_index") == i &&
+          value.at("outer_cycle_ns") == row.cycleNs && value.at("start_mach_ticks") == row.startTicks &&
+          value.at("end_mach_ticks") == row.endTicks &&
+          value.at("host_time_ns").is_number_integer() && value.at("host_time_ns") == row.hostTimeNs &&
+          value.at("host_time_valid") == row.hostTimeValid &&
+          value.at("position_samples").is_number_integer() &&
+          !value.at("position_samples").is_number_unsigned() &&
+          value.at("position_samples") == row.position && value.at("position_valid") == row.positionValid &&
+          value.at("steady_sample").is_number_integer() && value.at("steady_sample") == row.steadySample &&
+          value.at("steady_sample_valid") == row.steadySampleValid &&
+          value.at("timing_discontinuity") == row.timingDiscontinuity &&
+          value.at("rig_generation") == row.rigGeneration &&
+          value.at("sample_rate") == row.sampleRate && value.at("frames") == row.frames &&
+          value.at("sample_rate_bits") == std::bit_cast<std::uint64_t>(row.sampleRate) &&
+          value.at("realtime") == row.realtime && value.at("discontinuity") == row.discontinuity &&
+          matches(value.at("before"), row.before) && matches(value.at("after"), row.after),
+          "Raw export lost a callback observation or added derived evidence");
+  }
 }
 
 void checkA2CaptureActivation(const Bytes& bytes) {
@@ -2339,6 +2476,11 @@ void checkA2CaptureActivation(const Bytes& bytes) {
     check(fresh && fresh->singleRig && fresh->timing->count == 1 &&
           fresh->timing->blocks[0].rigGeneration == fresh->rigGeneration,
           "New activation included a callback from the previous one");
+    checkA2CaptureExport(*fresh);
+    check(p.armA2Capture(1), "Could not rearm for an empty window");
+    auto empty = p.takeA2Capture(true);
+    check(empty && empty->timing && !empty->timing->count && !empty->singleRig, "Lost empty capture");
+    checkA2CaptureExport(*empty);
   }
 }
 
@@ -2352,6 +2494,85 @@ void checkA2CaptureOversize(const Bytes& bytes) {
   check(failed && failed->timing->count == 1 && failed->timing->blocks[0].frames == 256 &&
         !failed->timing->blocks[0].realtime && !failed->timing->blocks[0].discontinuity,
         "Oversized callback marked eligible for realtime delivery");
+  checkA2CaptureExport(*failed);
+
+  // Corrupt only the detached snapshot, never the running processor.
+  check(t3k::exportA2Capture(*failed, 0, 1).is_null() && t3k::exportA2Capture(*failed, 1, 0).is_null() &&
+        t3k::exportA2Capture(*failed, -1, 1).is_null() && t3k::exportA2Capture(*failed, 1, -1).is_null(),
+        "Accepted an unbound host identity");
+  check(!t3k::exportA2CaptureText(*failed, 0, 1) &&
+        !t3k::exportA2CaptureText(*failed, 1, 0) &&
+        !t3k::exportA2CaptureText(*failed, -1, 1) &&
+        !t3k::exportA2CaptureText(*failed, 1, -1),
+        "Streaming export accepted an unbound host identity");
+  const auto reject = [&](auto& field, auto bad) {
+    auto original = std::exchange(field, bad);
+    check(t3k::exportA2Capture(*failed, 37, 1).is_null() &&
+          !t3k::exportA2CaptureText(*failed, 37, 1),
+          "Exported malformed capture controls");
+    field = std::move(original);
+  };
+  reject(failed->timing, nullptr);
+  auto& window = *failed->timing;
+  reject(window.count, window.target + 1);
+  reject(window.count, std::numeric_limits<std::size_t>::max());
+  reject(window.target, window.blocks.size() + 1);
+  reject(window.target, window.target - 1);
+  reject(window.target, 0);
+  reject(window.frames, 256);
+  reject(window.rate, 0);
+  reject(window.earliestNs, 0);
+  reject(failed->rigGeneration, 0);
+  reject(failed->modelId, "private/model.nam");
+  reject(failed->modelSha256, "private");
+  reject(failed->calibration, "../Mac16,1-26A100-lite.json");
+  reject(failed->worker, static_cast<t3k::A2WorkerMode>(255));
+
+  // An interrupted callback must keep its missing end and distinct failure counters.
+  window.blocks[0].endNs = 0;
+  window.blocks[0].before.fallbackBlocks = 3;
+  window.blocks[0].after.dropouts = 7;
+  checkA2CaptureExport(*failed);
+
+  // A bad observation stays in the trace. Exercise nonempty record and fallback encoding here only.
+  const bool lite = failed->modelId.starts_with("tone3000-a2-lite-");
+  const std::string suffix = lite ? "-lite.json" : "-full.json";
+  reject(failed->calibration, lite ? "Mac16,1-26A100-full.json" : "Mac16,1-26A100-lite.json");
+  reject(failed->calibration, "Mac16,1-26C" + suffix);
+  reject(failed->calibration, std::string(63, 'M') + "1,2-26C91" + suffix);
+  reject(failed->calibration, "Mac16,1-26C" + std::string(63, '1') + suffix);
+  check(!t3k::a2_calibration_detail::validBuild("26C") &&
+        t3k::a2_calibration_detail::validBuild("26C91a"), "Build suffix validation diverged");
+  failed->calibration = "Mac16,1-26A100a" + suffix;
+  failed->worker = t3k::A2WorkerMode::sdk_fallback;
+  {
+    int phase = 7;
+    const auto fail = [](int checkpoint, void* context) {
+      if (checkpoint == *static_cast<int*>(context)) throw std::bad_alloc();
+    };
+    bool caught = false;
+    try {
+      const auto discarded = t3k::exportA2CaptureText(*failed, 37, 1, fail, &phase);
+      (void)discarded;
+    } catch (const std::bad_alloc&) { caught = true; }
+    check(caught, "Allocation failure missed calibration identity validation");
+  }
+  // Use a payload that cannot survive conversion of the integer bits to double.
+  for (double rate : {std::bit_cast<double>(std::uint64_t{0x7ff8000000000017ULL}),
+                      std::numeric_limits<double>::infinity(),
+                      -std::numeric_limits<double>::infinity()}) {
+    window.blocks[0].sampleRate = rate;
+    const auto encoded = t3k::exportA2Capture(*failed, 37, 1);
+    const auto raw = nlohmann::json::parse(encoded.dump());
+    const auto streamed = t3k::exportA2CaptureText(*failed, 37, 1);
+    check(raw.at("calibration_id") == failed->calibration && raw.at("worker_mode") == "sdk_fallback" &&
+          streamed && nlohmann::json::parse(*streamed) == raw &&
+          raw.at("callbacks").size() == 1 && raw.at("callbacks").at(0).at("sample_rate").is_null() &&
+          raw.at("callbacks").at(0).at("sample_rate_bits").is_number_unsigned() &&
+          raw.at("callbacks").at(0).at("sample_rate_bits").get<std::uint64_t>() ==
+              std::bit_cast<std::uint64_t>(rate),
+          "Lost fallback identity or nonfinite sample-rate representation");
+  }
 }
 
 // Exercise the actual process() boundaries with the simulated transport.
@@ -2375,7 +2596,12 @@ void checkA2Capture(const Bytes& bytes) {
     context.sample_rate = 48000;
     context.num_samples = 64;
     context.position_samples = i * 64;
-    context.host_time_ns = 1'000'000'000LL + i * 64'000'000'000LL / 48000;
+    context.host_time_ns = i % 2 == 0 ? 1'000'000'000LL + i * 64'000'000'000LL / 48000 : 0;
+    context.transport_validity.set(pulp::format::TransportField::HostTime, i % 2 == 0);
+    context.transport_validity.set(pulp::format::TransportField::SamplePosition, i % 2 == 0);
+    context.timing.steady_sample = i * 64;
+    context.timing.has_steady_sample = i % 2 == 0;
+    context.timing.discontinuity = i == 100;
     processHostContext(host, 64, context, i * 64);
     if (i == 510) check(!p.takeA2Capture(), "Returned an unfinished interval");
   }
@@ -2398,9 +2624,12 @@ void checkA2Capture(const Bytes& bytes) {
     check(row.startNs >= previous && row.endNs > row.startNs &&
           row.endNs <= static_cast<std::uint64_t>(latest) &&
           row.rigGeneration == captured->rigGeneration && row.frames == 64 &&
-          row.sampleRate == 48000 && row.realtime && !row.discontinuity &&
+          row.sampleRate == 48000 && row.realtime && row.discontinuity == (i == 100) &&
           row.position == static_cast<std::int64_t>(i * 64) &&
-          row.hostTimeNs == 1'000'000'000LL + static_cast<std::int64_t>(i) * 64'000'000'000LL / 48000 &&
+          row.positionValid == (i % 2 == 0) && row.steadySample == static_cast<std::int64_t>(i * 64) &&
+          row.steadySampleValid == (i % 2 == 0) && row.timingDiscontinuity == (i == 100) &&
+          row.hostTimeValid == (i % 2 == 0) &&
+          row.hostTimeNs == (i % 2 == 0 ? 1'000'000'000LL + static_cast<std::int64_t>(i) * 64'000'000'000LL / 48000 : 0) &&
           row.before.protectedCpuBlocks == 1 && row.after.protectedCpuBlocks == 1 &&
           row.before.live && row.after.live && !row.before.protectedAudio && !row.after.protectedAudio,
           "Capture lost host context or borrowed the simulated admission clock");
@@ -2411,6 +2640,8 @@ void checkA2Capture(const Bytes& bytes) {
   processHostBlock(host, 64, false, true);
   pulp::format::ProcessContext jump{};
   jump.num_samples = 64;
+  jump.position_samples = -64;
+  jump.host_time_ns = 9'007'199'254'740'993LL;
   jump.transport_jump = true;
   processHostContext(host, 64, jump, 0);
   processHostBlock(host, 64, true);
@@ -2421,10 +2652,372 @@ void checkA2Capture(const Bytes& bytes) {
         "Capture accepted callbacks from two rigs as one");
   const auto& rows = failed->timing->blocks;
   check(rows[0].before.live && rows[1].realtime && rows[1].discontinuity &&
-        rows[2].realtime && rows[2].discontinuity && !rows[3].realtime && !rows[3].discontinuity &&
+        rows[2].realtime && rows[2].discontinuity && rows[2].position == -64 &&
+        rows[2].hostTimeNs == jump.host_time_ns && !rows[3].realtime && !rows[3].discontinuity &&
         rows[3].after.protectedAudio && rows[4].rigGeneration != failed->rigGeneration &&
         !rows[4].after.live && !p.armA2Capture(1),
         "Transport, offline, protected delivery or rig replacement concealed by capture");
+  checkA2CaptureExport(*captured);
+  checkA2CaptureExport(*failed);
+}
+
+void checkAutomaticCaptureExport(const Bytes& bytes, const std::filesystem::path& base) {
+  using Factory = std::unique_ptr<pulp::format::Processor>(*)();
+  const auto awaitArmed = [](Processor& processor, std::string_view control) {
+    for (int attempt = 0; attempt < 100 && !Access::captureArmed(processor); ++attempt)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    check(Access::captureArmed(processor), control.data());
+  };
+  const std::array<std::pair<std::string_view, Factory>, 5> formats{{
+      {"vst3", createTone3000Vst3}, {"au", createTone3000Au},
+      {"clap", createTone3000Clap}, {"aax", createTone3000Aax},
+      {"standalone", createTone3000Standalone}}};
+  const auto ordinaryDirectory = base.string() + "-ordinary";
+  std::filesystem::create_directories(ordinaryDirectory);
+#if defined(_WIN32)
+  _putenv_s("TONE3000_A2_CAPTURE_DIR", "");
+#else
+  unsetenv("TONE3000_A2_CAPTURE_DIR");
+#endif
+  {
+    Host defaultHost(createTone3000Vst3);
+    auto& defaultProcessor = static_cast<Processor&>(*defaultHost.processor());
+    check(!Access::captureWorkerRunning(defaultProcessor), "Default factory started capture I/O");
+    startObservedForResume(defaultHost, bytes);
+    for (int block = 0; block < 600; ++block) processHostBlock(defaultHost, 64);
+    check(!Access::captureWorkerRunning(defaultProcessor) &&
+          std::filesystem::is_empty(ordinaryDirectory), "Default playback wrote capture evidence");
+  }
+#if !defined(_WIN32)
+  setenv("TONE3000_A2_CAPTURE_DIR", "", 1);
+  {
+    Host emptyHost(createTone3000Vst3);
+    auto& emptyProcessor = static_cast<Processor&>(*emptyHost.processor());
+    check(!Access::captureWorkerRunning(emptyProcessor), "Empty capture directory started I/O");
+    startObservedForResume(emptyHost, bytes);
+    for (int block = 0; block < 600; ++block) processHostBlock(emptyHost, 64);
+    check(!Access::captureWorkerRunning(emptyProcessor) &&
+          std::filesystem::is_empty(ordinaryDirectory), "Empty directory wrote capture evidence");
+  }
+  unsetenv("TONE3000_A2_CAPTURE_DIR");
+#endif
+  auto ordinary = createTone3000Vst3();
+  auto& ordinaryProcessor = static_cast<Processor&>(*ordinary);
+#if !defined(_WIN32)
+  const auto link = base.string() + "-symlink";
+  std::filesystem::create_directory_symlink(ordinaryDirectory, link);
+  const auto parentLink = base.string() + "-parent-symlink";
+  std::filesystem::create_directories(parentLink);
+  std::filesystem::create_directory_symlink(ordinaryDirectory,
+                                           std::filesystem::path(parentLink) / "redirect");
+  const auto permissive = base.string() + "-permissive";
+  std::filesystem::create_directories(permissive);
+  std::filesystem::permissions(permissive, std::filesystem::perms::all,
+                               std::filesystem::perm_options::replace);
+  const bool permissiveRefused = !ordinaryProcessor.enableA2CaptureExport(permissive, "vst3");
+  std::filesystem::permissions(permissive, std::filesystem::perms::owner_all,
+                               std::filesystem::perm_options::replace);
+#endif
+  check(!ordinaryProcessor.enableA2CaptureExport(base.string() + "-missing", "vst3") &&
+        !ordinaryProcessor.enableA2CaptureExport("relative-capture", "vst3") &&
+        !ordinaryProcessor.enableA2CaptureExport(std::filesystem::path(ordinaryDirectory) / ".." /
+                                                std::filesystem::path(ordinaryDirectory).filename(), "vst3") &&
+#if !defined(_WIN32)
+        !ordinaryProcessor.enableA2CaptureExport(link, "vst3") &&
+        !ordinaryProcessor.enableA2CaptureExport(std::filesystem::path(parentLink) / "redirect", "vst3") &&
+        permissiveRefused &&
+#endif
+        !ordinaryProcessor.enableA2CaptureExport(ordinaryDirectory, "unknown") &&
+        ordinaryProcessor.enableA2CaptureExport(ordinaryDirectory, "vst3"),
+        "Ordinary format creation unexpectedly started the capture worker");
+  ordinary.reset();
+  for (const auto& [format, factory] : formats) {
+    const auto directory = base.string() + "-" + std::string(format);
+    std::filesystem::create_directories(directory);
+#if defined(_WIN32)
+    _putenv_s("TONE3000_A2_CAPTURE_DIR", directory.c_str());
+#else
+    setenv("TONE3000_A2_CAPTURE_DIR", directory.c_str(), 1);
+#endif
+    Host host(factory);
+#if defined(_WIN32)
+    _putenv_s("TONE3000_A2_CAPTURE_DIR", "");
+#else
+    unsetenv("TONE3000_A2_CAPTURE_DIR");
+#endif
+    startObservedForResume(host, bytes);
+    std::filesystem::path rawFile;
+    for (int block = 0; block < 2048 && rawFile.empty(); ++block) {
+      processHostBlock(host, 64);
+      if (block % 32 == 31) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+          const auto candidate = entry.path() / "raw.json";
+          if (std::filesystem::is_regular_file(candidate)) rawFile = candidate;
+        }
+      }
+    }
+    check(!rawFile.empty(), "Opt-in format factory never wrote its actual callback capture");
+#if !defined(_WIN32)
+    const auto fileMode = std::filesystem::status(rawFile).permissions();
+    const auto folderMode = std::filesystem::status(rawFile.parent_path()).permissions();
+    check((fileMode & std::filesystem::perms::all) ==
+              (std::filesystem::perms::owner_read | std::filesystem::perms::owner_write) &&
+          (folderMode & std::filesystem::perms::all) == std::filesystem::perms::owner_all,
+          "Raw capture file or folder was not private");
+#endif
+    std::ifstream input(rawFile, std::ios::binary);
+    const auto raw = nlohmann::json::parse(input);
+    check(raw.at("schema") == "tone3000.raw-a2-capture.v1" &&
+          raw.at("callback_count") == 512 && raw.at("callbacks").size() == 512 &&
+          raw.at("schedule_valid") == false && raw.at("worker_mode") == "none" &&
+          raw.at("process_id").get<std::int64_t>() > 0 &&
+          raw.at("instance_id").get<std::int64_t>() > 0 &&
+          rawFile.parent_path().filename().string().starts_with("a2-" + std::string(format) + "-"),
+          "Format export did not preserve the raw 512-callback window");
+  }
+  const auto partialDirectory = base.string() + "-partial";
+  std::filesystem::create_directories(partialDirectory);
+#if defined(_WIN32)
+  _putenv_s("TONE3000_A2_CAPTURE_DIR", partialDirectory.c_str());
+#else
+  setenv("TONE3000_A2_CAPTURE_DIR", partialDirectory.c_str(), 1);
+#endif
+  Host partialHost(createTone3000Clap);
+#if defined(_WIN32)
+  _putenv_s("TONE3000_A2_CAPTURE_DIR", "");
+#else
+  unsetenv("TONE3000_A2_CAPTURE_DIR");
+#endif
+  startObservedForResume(partialHost, bytes, true);
+  auto& partialProcessor = static_cast<Processor&>(*partialHost.processor());
+  Access::suspendCaptureWorker(partialProcessor, false);
+  awaitArmed(partialProcessor, "Partial capture did not arm within 500 ms");
+  for (int block = 0; block < 40; ++block) processHostBlock(partialHost, 64);
+  partialProcessor.release();
+  std::filesystem::path partialFile;
+  for (int attempt = 0; attempt < 100 && partialFile.empty(); ++attempt) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    for (const auto& entry : std::filesystem::directory_iterator(partialDirectory)) {
+      const auto candidate = entry.path() / "raw.json";
+      if (std::filesystem::is_regular_file(candidate)) partialFile = candidate;
+    }
+  }
+  check(!partialFile.empty(), "Host release discarded an incomplete raw window");
+  std::ifstream partialInput(partialFile, std::ios::binary);
+  const auto partial = nlohmann::json::parse(partialInput);
+  check(partial.at("callback_count").get<std::size_t>() == 40 &&
+        partial.at("schedule_valid") == false,
+        "Host release included setup rows or lost the 40-callback window");
+
+  const auto destructionDirectory = base.string() + "-destroy";
+  std::filesystem::create_directories(destructionDirectory);
+#if defined(_WIN32)
+  _putenv_s("TONE3000_A2_CAPTURE_DIR", destructionDirectory.c_str());
+#else
+  setenv("TONE3000_A2_CAPTURE_DIR", destructionDirectory.c_str(), 1);
+#endif
+  {
+    Host destructionHost(createTone3000Clap);
+#if defined(_WIN32)
+    _putenv_s("TONE3000_A2_CAPTURE_DIR", "");
+#else
+    unsetenv("TONE3000_A2_CAPTURE_DIR");
+#endif
+    startObservedForResume(destructionHost, bytes, true);
+    auto& destructionProcessor = static_cast<Processor&>(*destructionHost.processor());
+    Access::suspendCaptureWorker(destructionProcessor, false);
+    awaitArmed(destructionProcessor, "Destruction capture did not arm within 500 ms");
+    for (int block = 0; block < 40; ++block) processHostBlock(destructionHost, 64);
+  }
+  std::filesystem::path destructionFile;
+  for (const auto& entry : std::filesystem::directory_iterator(destructionDirectory)) {
+    const auto candidate = entry.path() / "raw.json";
+    if (std::filesystem::is_regular_file(candidate)) destructionFile = candidate;
+  }
+  check(!destructionFile.empty(), "Destruction discarded a pending raw capture");
+  std::ifstream destructionInput(destructionFile, std::ios::binary);
+  const auto destruction = nlohmann::json::parse(destructionInput);
+  check(destruction.at("callback_count").get<std::size_t>() == 40,
+        "Destruction included setup rows or lost the 40-callback window");
+
+  {
+  const auto cancelledDirectory = base.string() + "-cancelled";
+  std::filesystem::create_directories(cancelledDirectory);
+#if defined(_WIN32)
+  _putenv_s("TONE3000_A2_CAPTURE_DIR", cancelledDirectory.c_str());
+#else
+  setenv("TONE3000_A2_CAPTURE_DIR", cancelledDirectory.c_str(), 1);
+#endif
+  Host cancelledHost(createTone3000Au);
+#if defined(_WIN32)
+  _putenv_s("TONE3000_A2_CAPTURE_DIR", "");
+#else
+  unsetenv("TONE3000_A2_CAPTURE_DIR");
+#endif
+  startObservedForResume(cancelledHost, bytes);
+  auto& cancelledProcessor = static_cast<Processor&>(*cancelledHost.processor());
+  awaitArmed(cancelledProcessor, "Auto capture did not arm before cancellation control");
+  Access::cancelCapture(cancelledProcessor); // Simulates an empty host-lifecycle cancellation.
+  std::filesystem::path rearmedFile;
+  for (int block = 0; block < 2048 && rearmedFile.empty(); ++block) {
+    processHostBlock(cancelledHost, 64);
+    if (block % 32 == 31) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      for (const auto& entry : std::filesystem::directory_iterator(cancelledDirectory)) {
+        const auto candidate = entry.path() / "raw.json";
+        if (std::filesystem::is_regular_file(candidate)) rearmedFile = candidate;
+      }
+    }
+  }
+  check(!rearmedFile.empty(), "Cancelled empty window prevented a fresh capture");
+  std::ifstream rearmedInput(rearmedFile, std::ios::binary);
+  const auto rearmed = nlohmann::json::parse(rearmedInput);
+  check(rearmed.at("callback_count") == 512 && rearmed.at("schedule_valid") == false,
+        "Cancelled empty window changed the new raw window");
+  } // Retire this provider before the next case samples global slot occupancy.
+
+  // Exercise the actual host lifecycle calls. A zero-row take from either
+  // path must not consume the one opt-in export for the next activation.
+  for (const bool doRelease : {false, true}) {
+    const auto lifecycleDirectory = base.string() + (doRelease ? "-empty-release" : "-empty-prepare");
+    std::filesystem::create_directories(lifecycleDirectory);
+#if defined(_WIN32)
+    _putenv_s("TONE3000_A2_CAPTURE_DIR", lifecycleDirectory.c_str());
+#else
+    setenv("TONE3000_A2_CAPTURE_DIR", lifecycleDirectory.c_str(), 1);
+#endif
+    Host lifecycleHost(createTone3000Au);
+#if defined(_WIN32)
+    _putenv_s("TONE3000_A2_CAPTURE_DIR", "");
+#else
+    unsetenv("TONE3000_A2_CAPTURE_DIR");
+#endif
+    startObservedForResume(lifecycleHost, bytes, true);
+    auto& lifecycleProcessor = static_cast<Processor&>(*lifecycleHost.processor());
+    Access::suspendCaptureWorker(lifecycleProcessor, false);
+    awaitArmed(lifecycleProcessor, "Empty lifecycle window did not arm");
+    if (doRelease) lifecycleProcessor.release();
+    lifecycleHost.prepare(48000, 128, 2, 2);
+    slots.simulateNext = true;
+    for (int i = 0; i < 4; ++i) processHostBlock(lifecycleHost, 64);
+    Access::awaitIdle(lifecycleProcessor);
+    check(Access::stage(lifecycleProcessor, 0).a2ProviderActive(),
+          "No fresh A2 admission after empty lifecycle window");
+    std::filesystem::path lifecycleFile;
+    for (int block = 0; block < 2048; ++block) {
+      processHostBlock(lifecycleHost, 64);
+      if (block % 32 == 31) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        for (const auto& entry : std::filesystem::directory_iterator(lifecycleDirectory)) {
+          const auto candidate = entry.path() / "raw.json";
+          if (std::filesystem::is_regular_file(candidate)) lifecycleFile = candidate;
+        }
+      }
+    }
+    check(!lifecycleFile.empty(), "Empty lifecycle window prevented a later export");
+    std::ifstream lifecycleInput(lifecycleFile, std::ios::binary);
+    const auto lifecycle = nlohmann::json::parse(lifecycleInput);
+    check(lifecycle.at("callback_count") == 512 && lifecycle.at("schedule_valid") == false,
+          "Empty lifecycle window consumed the later full capture");
+  }
+#if !defined(_WIN32)
+  {
+  const auto swapDirectory = base.string() + "-swap";
+  const auto movedDirectory = base.string() + "-swap-moved";
+  const auto decoyDirectory = base.string() + "-decoy";
+  std::filesystem::create_directories(swapDirectory);
+  std::filesystem::create_directories(decoyDirectory);
+  setenv("TONE3000_A2_CAPTURE_DIR", swapDirectory.c_str(), 1);
+  Host swappedHost(createTone3000Vst3);
+  unsetenv("TONE3000_A2_CAPTURE_DIR");
+  std::filesystem::rename(swapDirectory, movedDirectory);
+  std::filesystem::create_directory_symlink(decoyDirectory, swapDirectory);
+  startObservedForResume(swappedHost, bytes);
+  std::filesystem::path movedFile;
+  for (int block = 0; block < 2048 && movedFile.empty(); ++block) {
+    processHostBlock(swappedHost, 64);
+    if (block % 32 == 31) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      for (const auto& entry : std::filesystem::directory_iterator(movedDirectory)) {
+        const auto candidate = entry.path() / "raw.json";
+        if (std::filesystem::is_regular_file(candidate)) movedFile = candidate;
+      }
+    }
+  }
+  check(!movedFile.empty() && std::filesystem::is_empty(decoyDirectory),
+        "Capture followed a replaced directory pathname");
+  std::filesystem::remove(swapDirectory);
+  }
+  const auto selectedForFault = t3k::importA2Model(bytes, 0.0);
+  check(bool(selectedForFault), "Missing fixture identity for allocation control");
+  const auto modelIdForFault = t3k::a2TierId(*selectedForFault);
+  const std::string digestForFault(64, 'a');
+  std::string idProbe, digestProbe;
+  observeNextCaptureAllocationPhase = 5;
+  idProbe = std::string_view(modelIdForFault);
+  observeNextCaptureAllocationPhase = 6;
+  digestProbe = std::string_view(digestForFault);
+  const auto modelIdAllocation = observedCaptureAllocationSizes[5].load(std::memory_order_relaxed);
+  const auto digestAllocation = observedCaptureAllocationSizes[6].load(std::memory_order_relaxed);
+  constexpr std::string_view calibrationForFault = "Mac17,7-26C62-lite.json";
+  check(idProbe == modelIdForFault && digestProbe == digestForFault &&
+        modelIdAllocation >= modelIdForFault.size() + 1 &&
+        digestAllocation >= digestForFault.size() + 1 &&
+        modelIdAllocation != digestAllocation &&
+        modelIdAllocation < sizeof(Processor::A2Capture) &&
+        digestAllocation < sizeof(Processor::A2Capture),
+        "The two string assignment allocations are not distinguishable from A2Capture");
+  const auto identityStringSite = [&](int phase, std::size_t size) {
+    return phase == 5 ? size == modelIdAllocation :
+           phase == 6 ? size == digestAllocation : false;
+  };
+  check(!identityStringSite(5, sizeof(Processor::A2Capture)) &&
+        !identityStringSite(6, sizeof(Processor::A2Capture)) &&
+        !identityStringSite(5, digestAllocation) &&
+        !identityStringSite(6, modelIdAllocation),
+        "Identity allocation control accepted A2Capture or swapped string sites");
+  for (const int phase : {1, 2, 3, 4, 5, 6, 7}) {
+    const auto directory = base.string() + "-fault-" + std::to_string(phase);
+    std::filesystem::create_directories(directory);
+    setenv("TONE3000_A2_CAPTURE_DIR", directory.c_str(), 1);
+    const int beforeFailures = Access::actualCaptureAllocationFailures(phase);
+    {
+      Host faultHost(createTone3000Vst3);
+      unsetenv("TONE3000_A2_CAPTURE_DIR");
+      auto& processor = static_cast<Processor&>(*faultHost.processor());
+      const int beforeCaught = Access::captureExportCaught(processor);
+      Access::captureExportFault(processor, phase);
+      startObservedForResume(faultHost, bytes);
+      for (int block = 0; block < 2048 &&
+           Access::pendingCaptureExportFault(processor) != 0; ++block) {
+        processHostBlock(faultHost, 64);
+        if (block % 32 == 31) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+      check(Access::pendingCaptureExportFault(processor) == 0,
+            "Allocation failure checkpoint was not reached");
+      for (int attempt = 0; attempt < 100 &&
+           Access::captureExportCaught(processor) == beforeCaught; ++attempt)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      check(Access::captureExportCaught(processor) == beforeCaught + 1,
+            "Worker did not acknowledge the caught allocation fault");
+      for (int block = 0; block < 128; ++block) processHostBlock(faultHost, 64);
+    }
+    const auto failedSize = Access::actualCaptureAllocationSize(phase);
+    const bool site = (phase != 5 || identityStringSite(5, failedSize)) &&
+                      (phase != 6 || identityStringSite(6, failedSize)) &&
+                      (phase != 7 || (failedSize >= calibrationForFault.size() + 1 && failedSize < 64));
+    if (!site) std::cerr << "Capture allocation phase " << phase << " failed size " << failedSize
+                         << ", expected " << (phase == 5 ? modelIdAllocation :
+                                                 phase == 6 ? digestAllocation : calibrationForFault.size() + 1) << '\n';
+    check(std::filesystem::is_empty(directory) &&
+          Access::actualCaptureAllocationFailures(phase) ==
+              beforeFailures + (phase == 5 || phase == 6 || phase == 7 ? 1 : 0) && site,
+          "Allocation failure escaped worker containment or published after join");
+    if (phase >= 5) std::cout << "capture allocation phase " << phase
+                              << " failed size " << failedSize << ", catch acknowledged, joined\n";
+  }
+#endif
 }
 
 void resumeAfterIdle(Host& host, int frames = 64) {
@@ -3897,9 +4490,9 @@ void checkFailures(const Bytes& bytes) {
 int main(int argc, char** argv) {
   try {
     check(argc == 2 || argc == 3,
-          "Supply a new preset path and optionally capture, pdc, held, history, loss, toggle, tier, preset, preset-reserve, control-history, mix-preset, eq-history, concurrent, process-clock, observed, idle-resume, stale-tier, fifth, history-reserve, history-cpu, fifth-undo, fifth-preset, fifth-guard, refused-preset or ineligible");
+          "Supply a new preset path and optionally capture, capture-io, pdc, held, history, loss, toggle, tier, preset, preset-reserve, control-history, mix-preset, eq-history, concurrent, process-clock, observed, idle-resume, stale-tier, fifth, history-reserve, history-cpu, fifth-undo, fifth-preset, fifth-guard, refused-preset or ineligible");
     const std::string_view which = argc == 3 ? argv[2] : "";
-    check(which.empty() || which == "capture" || which == "pdc" || which == "held" || which == "history" || which == "loss" || which == "toggle" ||
+    check(which.empty() || which == "capture" || which == "capture-io" || which == "pdc" || which == "held" || which == "history" || which == "loss" || which == "toggle" ||
           which == "tier" || which == "preset" || which == "preset-reserve" ||
           which == "control-history" || which == "mix-preset" || which == "eq-history" ||
           which == "concurrent" || which == "process-clock" ||
@@ -3914,6 +4507,11 @@ int main(int argc, char** argv) {
       checkA2Capture(bytes);
       checkA2CaptureActivation(bytes);
       checkA2CaptureOversize(bytes);
+    }
+    if (which == "capture-io") {
+      const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+      checkAutomaticCaptureExport(bytes, std::filesystem::absolute(
+          std::filesystem::path(argv[1]).parent_path() / ("capture-io-" + std::to_string(nonce))));
     }
     if (which.empty() || which == "pdc") checkParallelPdc(bytes);
     if (which.empty() || which == "tier") {

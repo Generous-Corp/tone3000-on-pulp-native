@@ -638,6 +638,36 @@ only says the app can host four lanes. The receipt verifier still requires a
 positive `process_id` equal to the loaded module's, and a distinct positive
 `processor_id` for each lane, in the binding and in the capture lane.
 
+### Opt-in one-processor raw callback export
+
+For VST3, AUv2, CLAP, AAX and the ordinary one-processor Standalone, set
+`TONE3000_A2_CAPTURE_DIR` to an existing absolute private directory before
+the plug-in instance is created. Unset or empty leaves the export worker off.
+The directory must belong to the current user and must not be group or world
+writable. The worker opens every path component without following symlinks and
+uses its retained directory descriptor to create a private
+`a2-FORMAT-pPID-iINSTANCE/raw.json` file with exclusive creation. The audio
+callback records bounded scalar observations; serialization and file I/O run
+on the control worker. Four-lane Standalone uses the separate recorder below.
+
+The opt-in worker takes one 588-callback window at 44.1 kHz or 512 callbacks
+at 48/96 kHz after a prepared, admitted single A2 rig and confirmed host shape.
+A release, reprepare or destruction
+can preserve a shorter nonempty window. Zero-row lifecycle handoffs are
+discarded so the next activation can arm. A raw file carries model and
+calibration identity, delivery counters and callback entry/exit observations.
+It always has `schedule_valid: false`. Host time and validity remain raw;
+neither a host timestamp nor the first observed entry is a scheduled start.
+
+This export is a diagnostic input to the separately pinned schedule and audio
+join described above. It is not a `tone3000.live-a2-capture.v1` file, a GPU
+delivery verdict or proof of a deadline. The installed-host collection must
+still provide independently observed planned starts, cycle IDs, period and
+clock-domain mapping for the same window. The headless
+`tone3000-test-a2-slot-handoff ... capture-io` control drives the five
+factories with simulated admission, including 40-row partial windows and
+allocation-failure containment; it does not replace installed-host proof.
+
 ### Four lanes in one Standalone process
 
 The default Standalone is unchanged: one processor, CPU, the same Login and

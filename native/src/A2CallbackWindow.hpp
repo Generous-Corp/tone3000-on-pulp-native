@@ -53,14 +53,17 @@ public:
     std::uint64_t startTicks = 0;  // mach_absolute_time at entry and exit; 0 where unavailable.
     std::uint64_t endTicks = 0;
     std::int64_t hostTimeNs = 0;
+    bool hostTimeValid = false;
     std::int64_t position = 0;
+    bool positionValid = false;
+    std::int64_t steadySample = 0;
+    bool steadySampleValid = false;
+    bool timingDiscontinuity = false;
     std::uint64_t rigGeneration = 0;
     double sampleRate = 0;
     std::uint32_t frames = 0;
     bool realtime = false;
     bool discontinuity = false;
-    bool hostTimeValid = false;  // ProcessContext's own validity for host_time_ns and position.
-    bool positionValid = false;
     Delivery before, after;
   };
 

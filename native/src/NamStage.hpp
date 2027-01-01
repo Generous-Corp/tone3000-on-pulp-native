@@ -204,6 +204,12 @@ public:
     return gpu_ && !a2_.admitted() && gpu_->reserveOnly_;
   }
   bool a2Prepared() const noexcept { return gpu_ && a2_.admitted(); }
+  std::string_view a2CaptureModelId() const noexcept {
+    return gpu_ ? gpu_->a2CaptureModelId() : std::string_view{};
+  }
+  std::string_view a2CaptureArtifactSha() const noexcept {
+    return gpu_ ? gpu_->a2CaptureArtifactSha() : std::string_view{};
+  }
   std::string_view a2AdmissionId() const noexcept {
 #if T3K_HAS_A2_PROVIDER_API
     return a2_.admissionId();
