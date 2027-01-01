@@ -1,3 +1,7 @@
+#include <functional>
+// Tests only: a synchronous observation point inside CallbackWindow::begin, after it holds the writing state.
+inline std::function<void()> windowHook;
+#define T3K_TEST_WINDOW_HOOK() do { if (windowHook) windowHook(); } while (0)
 #include "src/QuadLaunch.hpp"
 #include "src/QuadProcessor.hpp"
 #include "A2Fixture.hpp"
@@ -751,6 +755,22 @@ void checkMissedCallbackPath() {
     // What the stop stamp does to an armed window: the callback is refused, a real one is taken.
     t3k::a2::CallbackWindow window;
     check(window.arm(1, 48000, 64), "arm a lane window");
+    int hooked = 0;
+    std::unique_ptr<t3k::a2::CallbackWindow::Window> taken;
+    windowHook = [&] { ++hooked; taken = window.take(true); };
+    // The stop stamp's reading is refused before the writer holds the window: the hook, which sits after that
+    // point, is never reached, so a control thread's take() can never find the window busy and return nothing.
+    check(!window.begin([]() noexcept { return std::uint64_t{0}; }) && hooked == 0,
+          "the stop stamp's reading is refused before the window is held");
+    windowHook = nullptr;
+    const auto whole = window.take(true);
+    check(whole && whole->count == 0, "the armed window is still collectable after a stop-stamp callback");
+    check(window.arm(1, 48000, 64), "and it can be armed again");
+    hooked = 0;
+    windowHook = [&] { ++hooked; };
+    check(static_cast<bool>(window.begin([]() noexcept { return std::uint64_t{5}; })) && hooked == 1,
+          "the hook sits where a real reading holds the window (so the control above is meaningful)");
+    windowHook = nullptr;
     check(!window.begin([]() noexcept { return std::uint64_t{0}; }), "the stop stamp's reading is refused by an armed window");
     check(static_cast<bool>(window.begin([]() noexcept { return std::uint64_t{5}; })), "a real reading is taken");
   }

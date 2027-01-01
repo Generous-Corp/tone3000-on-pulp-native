@@ -151,8 +151,14 @@ public:
     auto expected = state_.load(std::memory_order_relaxed);
     if (expected < firstTicket) return Writer(nullptr);
     const std::uint64_t startNs = now();
+    // A zero reading (the stop stamp) is refused before the window is touched. arm() never accepts zero, so it
+    // could never start a block, and taking the writing state first would let a control-thread take() see nothing.
+    if (!startNs) return Writer(nullptr);
     if (!state_.compare_exchange_strong(expected, writing, std::memory_order_acquire))
       return Writer(nullptr);
+#if defined(T3K_TEST_WINDOW_HOOK)
+    T3K_TEST_WINDOW_HOOK();  // Tests only: a synchronous observation point while the writer holds the window.
+#endif
     if (startNs < window_->earliestNs) {
       state_.store(ticket_, std::memory_order_release);
       return Writer(nullptr);
