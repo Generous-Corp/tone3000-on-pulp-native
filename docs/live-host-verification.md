@@ -695,7 +695,7 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   times, never scheduled starts: the schedule and deadlines belong to the capture
   producer. The shared entry stamp gates all four lane windows and the recorder so
   they begin at the same callback, and it is each row's `cycle_ns`, the identity of
-  the outer cycle bound to all four lanes. It is never a lane's start. Each lane
+  the outer cycle bound to all four lanes. It is never a lane's start. Each lane's
   rows (`lane-N-callbacks.jsonl`) carry `lane`, `outer_index`, `cycle_ns`, the
   lane's own `start_ns` and `end_ns` (its own `steady_clock` readings at the entry
   and exit of its `process()`), `start_delay_ns` (= `start_ns - cycle_ns`), the
