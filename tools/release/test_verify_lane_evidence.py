@@ -4,6 +4,7 @@ import shutil
 import struct
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import verify_lane_evidence as tool
@@ -25,7 +26,7 @@ def build(directory, heard=2, callbacks=4):
     (directory / "callback-entry.jsonl").write_text(rows)
     manifest = {"schema": tool.SCHEMA, "window_id": window, "heard_lane_index": heard, "launch_heard_lane_index": heard, "observed_heard_lane_mask": 1 << heard,
                 "heard_lane_fixed": True,
-                "callback_count": callbacks, "callback_entry_file": "callback-entry.jsonl",
+                "callback_count": callbacks, "sample_rate": 48000, "callback_entry_file": "callback-entry.jsonl",
                 "callback_entry_sha256": sha(rows.encode()), "lanes": []}
     for lane in range(4):
         entry = {"index": lane, "processor_id": lane + 1, "window_id": window}
@@ -93,6 +94,65 @@ class LaneEvidence(unittest.TestCase):
             write(self.dir, dict(self.manifest, **change))
             with self.subTest(change=change), self.assertRaises(tool.EvidenceError):
                 tool.check_manifest(self.dir)
+
+    def test_every_integer_field_refuses_bools_and_floats(self):
+        for field, bad in (("observed_heard_lane_mask", True), ("observed_heard_lane_mask", 4.0), ("callback_count", 4.0),
+                           ("callback_count", True), ("sample_rate", 48000.0), ("heard_lane_index", True)):
+            write(self.dir, dict(self.manifest, **{field: bad}))
+            with self.subTest(field=field, value=repr(bad)), self.assertRaises(tool.EvidenceError):
+                tool.check_manifest(self.dir)
+        data = json.loads(json.dumps(self.manifest))
+        data["lanes"][1]["output_f32le_frames"] = 4.0
+        write(self.dir, data)
+        with self.assertRaises(tool.EvidenceError):
+            tool.check_manifest(self.dir)
+        write(self.dir, self.manifest)
+        for bad in (False, 2.0):
+            rows = [json.loads(line) for line in (self.dir / "callback-entry.jsonl").read_text().splitlines()]
+            rows[-1]["heard_lane_index"] = bad
+            text = "".join(json.dumps(row) + "\n" for row in rows)
+            (self.dir / "callback-entry.jsonl").write_text(text)
+            write(self.dir, dict(self.manifest, callback_entry_sha256=sha(text.encode())))
+            with self.subTest(row=repr(bad)), self.assertRaises(tool.EvidenceError):
+                tool.check_manifest(self.dir)
+        with self.assertRaises(tool.EvidenceError):
+            build(self.dir)
+            tool.check_manifest(self.dir, expected_heard_lane=True)
+
+    def test_a_zero_or_malformed_wav_header_is_refused_even_after_repinning(self):
+        path = self.dir / "lane-0-output.wav"
+        good = path.read_bytes()
+        for name, body in (("all zero", bytes(44) + good[44:]), ("wrong rate", good[:24] + struct.pack("<I", 44100) + good[28:]),
+                           ("mono", good[:22] + struct.pack("<H", 1) + good[24:]), ("short", good[:40])):
+            path.write_bytes(body)
+            data = json.loads(json.dumps(self.manifest))
+            data["lanes"][0]["output_wav_sha256"] = sha(body)
+            write(self.dir, data)
+            with self.subTest(name=name), self.assertRaises(tool.EvidenceError):
+                tool.check_manifest(self.dir)
+
+    def test_each_file_is_read_exactly_once_so_a_swapped_second_read_cannot_help(self):
+        entry = self.dir / "callback-entry.jsonl"
+        good = entry.read_bytes()
+        rows = [json.loads(line) for line in good.splitlines()]
+        rows[-1]["heard_lane_index"] = 3
+        bad = "".join(json.dumps(row) + "\n" for row in rows).encode()
+        entry.write_bytes(bad)
+        write(self.dir, dict(self.manifest, callback_entry_sha256=sha(bad)))
+        real = Path.read_bytes
+        reads = []
+
+        def swapped(path):
+            data = real(path)
+            if path == entry:
+                reads.append(1)
+                entry.write_bytes(good)  # what a second read would see
+            return data
+
+        with mock.patch.object(Path, "read_bytes", swapped):
+            with self.assertRaises(tool.EvidenceError):
+                tool.check_manifest(self.dir, 2)
+        self.assertEqual(len(reads), 1)
 
     def test_tampered_payload_wav_or_digest_is_refused(self):
         (self.dir / "lane-1-output.f32le").write_bytes(b"\0" * 32)
