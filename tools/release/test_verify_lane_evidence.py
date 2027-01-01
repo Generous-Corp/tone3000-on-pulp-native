@@ -143,7 +143,7 @@ class LaneEvidence(unittest.TestCase):
         import io
         lane = self.manifest["lanes"][0]
         for role in ("manifest", "callbacks"):
-            for bad in (b'{"private":"\xff"}', b'{"private":' + b'1' * 10000 + b'}', b'[' * 10000 + b']' * 10000):
+            for bad in (b'{"private":"\xff"}', b'{"private":' + b'1' * 10000 + b'}', b'[' * 10000 + b'!' + b']' * 10000):
                 with self.subTest(role=role, prefix=bad[:12]):
                     if role == "manifest":
                         (self.dir / "lane-evidence.json").write_bytes(bad)
@@ -156,6 +156,13 @@ class LaneEvidence(unittest.TestCase):
                     with contextlib.redirect_stderr(err):
                         self.assertEqual(tool.main([str(self.dir)]), 2)
                     self.assertEqual(err.getvalue(), "inconsistent: invalid lane evidence JSON\n")
+
+    def test_recursion_error_is_private_regardless_of_decoder_depth(self):
+        # A valid 10,000-deep array parses on some Python builds. Trigger
+        # the error at the decoder boundary instead of assuming a depth limit.
+        with mock.patch.object(tool.json, "loads", side_effect=RecursionError("private")):
+            with self.assertRaisesRegex(tool.EvidenceError, "^invalid lane evidence JSON$"):
+                tool._evidence_json(b"{}")
 
     def test_unexpected_parser_errors_do_not_escape_cli(self):
         import contextlib
