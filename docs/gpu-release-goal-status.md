@@ -2,14 +2,35 @@
 
 ## 2027-01-01 v0.0.5 requires measured A2 Lite and Full delivery
 
-The [current product source](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/f476168535e338b0d624845b0cec4ae95c1a4986/native/src/A2Host.hpp#L163-L207)
-calls the SDK calibration reader when the provider API is enabled and the
-target has an approved record with matching bytes. Preparation checks prior
-failures first. For example, MacBookPro18,4 on build 26C62 retains its
-[recorded tier refusal](a2-measured-timing-input-schema.md). If preparation
-reaches the approval and resource checks, an absent approval or missing
-resource returns `no_record` before the reader runs. After parsing, GPU admission
-still requires matching measured timing and successful GPU preparation.
+The [current product source](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/f476168535e338b0d624845b0cec4ae95c1a4986/native/src/A2Host.hpp#L175-L204)
+contains this sequence in `native/src/A2Host.hpp` at revision
+`f476168535e338b0d624845b0cec4ae95c1a4986` (lines 183 to 196, excerpt):
+
+```cpp
+    if (const auto held = priorFailure(id); held != TimingSelectionReason::selected)
+      return refuse(timingSelectionReasonName(held));
+    const auto approved = approvedDigest(id);
+    if (id.empty() || approved.empty()) return refuse("no_record");
+    const auto record = loadA2CalibrationResource(kind);
+    if (record.status == A2CalibrationResourceStatus::Absent) return refuse("no_record");
+    if (record.status != A2CalibrationResourceStatus::Loaded || record.recordId != id ||
+        pulp::runtime::sha256_hex(reinterpret_cast<const std::uint8_t*>(record.bytes.data()),
+                                  record.bytes.size()) != approved)
+      return refuse("unreadable_record");
+    const auto calibration = read_gpu_a2_calibration(record.bytes);
+    if (calibration.refusal != GpuA2Refusal::None)
+      return refuse(gpu_a2_refusal_name(calibration.refusal));
+    if (!calibration.calibration) return refuse("unreadable_record");
+```
+
+In that excerpt, a recorded prior failure is checked before the approval, and
+a missing approval or absent resource returns `no_record` before
+`read_gpu_a2_calibration` is called. Lines 200 to 204 then require an approved
+measured timing selection and callback timing before GPU setup. This entry
+does not claim that these paths were executed; runtime ordering and GPU
+admission on a release target remain pending verification. The
+[timing input schema](a2-measured-timing-input-schema.md) records the earlier
+MacBookPro18,4 / 26C62 tier refusal.
 
 The next step is to run the [Pulp 1.333.0 calibrator](https://github.com/Generous-Corp/pulp/blob/ea830d94af0ac49c5d88d86804153b318785a8be/tools/gpu_a2_calibrate/main.cpp)
 on the release target for each tier. Retain every failure. Each tier needs
@@ -22,10 +43,12 @@ release qualification. Live receipts, signing and publication remain open.
 The [AAX sign-only policy](aax-copy-protection.md) requires PACE verification.
 Three tests passed on the source above with
 `PYTHONPATH=tools/release python3 -B -m unittest -v tools.release.test_validate_v004 -k sign_only`.
-They exercise validator behavior, including rejection of contradictory vendor
-output. The [transcript](release-evidence/receipts/v005-sign-only-policy-20270101.log)
+The [transcript](release-evidence/receipts/v005-sign-only-policy-20270101.log)
 is 572 bytes, SHA-256
-`b7d218cf67921f28fef20f86b1030036dec361b603ab84508f67aa0e9fa3a4ab`.
+`b7d218cf67921f28fef20f86b1030036dec361b603ab84508f67aa0e9fa3a4ab`, and
+records only the three test names and their pass results. Which vendor-output
+inputs those tests exercise is not established here and remains pending
+verification against the test bodies.
 Verify the PACE signature on the staged AAX bundle and again on the
 expanded package payload. Sign the installer with Developer ID Installer.
 
@@ -102,7 +125,7 @@ Pulp v1.333.0 is public. Its annotated tag object is
 `4d070ade1d352c016be08ec62a8dcc372606e658` and it points to source
 `ea830d94af0ac49c5d88d86804153b318785a8be`. The earlier sweep identified
 [the calibration reader](https://github.com/Generous-Corp/pulp/pull/14330)
-but missed the product call documented above. The SDK also contains the
+but did not note the reader call in `A2Host.hpp` quoted above. The SDK also contains the
 [A2 streaming backend](https://github.com/Generous-Corp/pulp/blob/ea830d94af0ac49c5d88d86804153b318785a8be/core/gpu_audio/src/detail/a2_streaming_backend.hpp).
 Availability of these interfaces alone does not prove delivery.
 
