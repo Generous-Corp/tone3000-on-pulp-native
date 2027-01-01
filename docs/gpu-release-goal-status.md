@@ -22,9 +22,9 @@ focused suite passed 37 tests and the VST3 comparison suite passed 26 tests.
 Astra returned exact-head PASS after the fail-closed repair. File SHA-256 values
 are `6a4e3809c5d216551c3a623bb3482d2f1913956da61c3e25360296a508762066` for
 `docs/gpu-evaluation.md`,
-`860656ef5d8d36cfc7e395064db5e35140b9547cd33e809e6eeed1cb5c103629` for
+`88f2175d3629ad3a71bebd036a6ea748651671bb327184202a5a755f1365747d` for
 `native/tools/compare-hosted-gpu.py`, and
-`45c80882d7589124d2cd6f895288fd41d1d09898efec2eaab72acf600b526e5b` for
+`b80c156908717450506186d7ffcdaf0145f0a925ebb053175eafb2d8e88c19bc` for
 `native/tools/test-compare-hosted-gpu.py`. This is an unmerged diagnostic PR
 head. It does not establish A2 realtime support, live DAW behavior, shared-model
 reuse, signing, notarization or publication.

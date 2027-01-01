@@ -275,6 +275,11 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
            not isinstance(metrics[field], int) or metrics[field] <= 0
            for field in metric_fields):
         raise SystemExit(f"missing or invalid process metrics (positive integers required): {metrics_path}")
+    gpu_execution_time = metrics.get("gpu_execution_time_us") if mode == "gpu" else None
+    if gpu_execution_time is not None and (
+            isinstance(gpu_execution_time, bool) or not isinstance(gpu_execution_time, int)
+            or gpu_execution_time <= 0):
+        raise SystemExit(f"invalid GPU execution metric: {metrics_path}")
     timing_path = stem.with_suffix(".ns")
     if not timing_path.is_file():
         raise SystemExit(f"renderer did not produce timing telemetry: {timing_path}")
@@ -375,7 +380,7 @@ def run_case(host, model, input_path, directory, instances, block, mode, trial, 
         "completed_blocks": completed,
         "recovery_reason": recovery,
         "fallback_blocks": fallback,
-        "gpu_execution_time_us": None,
+        "gpu_execution_time_us": gpu_execution_time,
         "render_process_cpu_us": metrics["render_process_cpu_us"],
         "prerender_rss_bytes": metrics["prerender_rss_bytes"],
         "postrender_rss_bytes": metrics["postrender_rss_bytes"],

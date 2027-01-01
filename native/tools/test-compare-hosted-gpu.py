@@ -138,6 +138,13 @@ class MatrixTest(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "missing or invalid process metrics"):
                     self.exercise(metrics_change=mutate)
 
+    def test_invalid_optional_gpu_execution_metric_fails_closed(self):
+        def mutate(metrics):
+            metrics["gpu_execution_time_us"] = 0
+
+        with self.assertRaisesRegex(SystemExit, "invalid GPU execution metric"):
+            self.exercise(metrics_change=mutate)
+
     def test_every_cell_has_an_explicit_workload_verdict_and_scope(self):
         summary = self.exercise()
         self.assertEqual(summary["schema_version"], 2)
