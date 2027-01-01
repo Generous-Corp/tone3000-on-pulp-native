@@ -580,6 +580,16 @@ void checkRawRowsAndCompleteness() {
     auto heard = syntheticResult();
     heard.heardLane = heard.launchHeardLane = 2;
     heard.heardMask = 4;
+#if !defined(__APPLE__)
+    // This retained fixture is consumed by the raw-evidence checker. Match the
+    // non-Apple producer, whose Mach conversion has no clock and returns zero.
+    heard.machNumer = heard.machDenom = 0;
+    for (auto& entry : heard.entries) entry.machTicks = entry.exitMachTicks = 0;
+    for (auto& lane : heard.lanes)
+      for (auto& row : lane.capture->timing->blocks) row.startTicks = row.endTicks = 0;
+    Q::evaluate(heard);
+#endif
+    check(heard.complete, "the retained interoperability fixture is complete on its own platform");
     const auto heardDirectory = std::filesystem::path("quad-heard2-evidence");  // Kept: the Python checker reads it.
     std::filesystem::remove_all(heardDirectory);
     check(Q::writeEvidence(heard, heardDirectory).has_value(), "evidence for a nonzero heard lane must be written");
