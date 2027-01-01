@@ -252,6 +252,7 @@ class LiveHostPreflight(unittest.TestCase):
         self.assertIn("a2_raw_lane_sha256", report["required_receipt_fields"])
         self.assertIn("a2_replay_sha256", report["required_receipt_fields"])
         self.assertEqual(report["a2_replay"]["producer_sha256"], preflight.gate.live_a2_replay.PRODUCER_SHA256)
+        self.assertEqual(report["a2_replay"]["raw_filename"], "raw.json")
         self.assertIn("raw_lanes", report["a2_replay"]["input_fields"])
         self.assertIn("a2_nam", report["required_receipt_fields"])
         self.assertIn("a2_model_id", report["required_receipt_fields"])

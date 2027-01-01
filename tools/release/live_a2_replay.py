@@ -11,6 +11,7 @@ from live_receipt_schema import digest_value, object_value, require, text_value
 SCHEMA = "tone3000.live-a2-replay.v1"
 PRODUCER_SHA256 = "3903b69242d44ae3c178b091eb8eaa918c53a1a641dbcccda9a03816d7cb5fee"
 TOOLS = Path(__file__).resolve().parent
+RAW_FILENAME = "raw.json"
 INPUTS = ("observed_cell", "audio_map", "schedule", "source_trace")
 
 
@@ -68,6 +69,7 @@ def verify(receipt, item, *, read_json, read_regular_file, expected_source_sha):
     paths = set()
     for index, (ref, expected) in enumerate(zip(lanes, pins, strict=True)):
         path, pin = _file(ref, f"raw lane {index}")
+        require(path.name == RAW_FILENAME, f"raw lane {index} requires {RAW_FILENAME}")
         require(pin == expected and path not in paths, f"raw lane {index} pin or path mismatch")
         paths.add(path)
         raws.append(read_json(path, pin, role=f"raw lane {index}", limit=private.RAW_LIMIT))

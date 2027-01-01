@@ -923,6 +923,17 @@ observations available during publication.
 | `quad_evidence`, `fixture_source` | Only for four-lane Standalone. References to `lane-evidence.json` and the original pinned 48 kHz fixture |
 | `fixture_record`, `fixture_derived_dir` | Only for four-lane Standalone at 44.1 or 96 kHz. Derivation record reference and absolute physical directory path |
 
+Every file in `raw_lanes` must be named exactly `raw.json`. Preserve
+`raw.failed.json`, `raw.partial.json` and `raw.json.partial` as diagnostics.
+Never rename or stage a failed or partial capture as a successful one.
+
+For a complete four-lane Standalone export, retain the originals and copy
+each `lane-N-raw-a2.json` byte for byte to a separate `lane-N/raw.json`
+for N from 0 through 3. Compare each copy against its independently recorded
+original SHA-256. Reference the staged paths in lane order, then pin the
+replay manifest and receipt. The lane digests stay unchanged. A path change
+after pinning invalidates the manifest digest.
+
 Preflight checks the producer and its sibling fixture reader against their
 reviewed SHA-256 digests. Keep both in the same release tools directory.
 All retained files must be regular, single-link files. Use absolute physical

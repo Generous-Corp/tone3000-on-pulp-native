@@ -279,6 +279,7 @@ def check_inputs(args):
                        "producer_sha256": gate.live_a2_replay.PRODUCER_SHA256,
                        "fixture_tool_sha256": producer.FIXTURE_TOOL_SHA256,
                        "input_fields": [*gate.live_a2_replay.INPUTS, "raw_lanes"],
+                       "raw_filename": gate.live_a2_replay.RAW_FILENAME,
                        "lane_pins": "a2_raw_lane_sha256 in instance order",
                        "quad_fields": ["quad_evidence", "fixture_source"],
                        "derived_quad_fields": ["fixture_record", "fixture_derived_dir"]},

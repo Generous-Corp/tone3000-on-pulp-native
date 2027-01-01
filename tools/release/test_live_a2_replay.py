@@ -126,6 +126,23 @@ class Replay(unittest.TestCase):
         for key in ("raw.json", "replay.json", Path(self.item["a2_capture"]).name):
             self.assertEqual(sum(call.args[0].name == key for call in reader.call_args_list), 1)
 
+    def test_repinned_diagnostic_and_noncanonical_raw_names(self):
+        ref = self.manifest["raw_lanes"][0]
+        original = Path(ref["path"])
+        for name in ("raw.failed.json", "raw.partial.json", "raw.json.partial",
+                     "diagnostic.json", "raw.json.bak"):
+            with self.subTest(name=name):
+                path = original.with_name(name)
+                path.write_bytes(original.read_bytes())
+                self.assertEqual(fixtures.digest(path), ref["sha256"])
+                ref["path"] = str(path)
+                self.repin()
+                with self.assertRaisesRegex(ValueError, r"raw lane 0 requires raw\.json"):
+                    self.check()
+        ref["path"] = str(original)
+        self.repin()
+        self.assertEqual(self.check()["a2_raw_lane_sha256"], [ref["sha256"]])
+
     def test_missing_receipt_pin(self):
         del self.receipt["a2_raw_lane_sha256"]
         self.repin()
@@ -522,7 +539,8 @@ class Replay(unittest.TestCase):
 
     def test_private_filename_cannot_reach_cli_errors(self):
         canary = "private-canary-165"
-        path = self.sample.root / canary
+        path = self.sample.root / canary / "raw.json"
+        path.parent.mkdir()
         path.write_bytes(b"{}")
         self.manifest["raw_lanes"][0]["path"] = str(path)
         self.repin()

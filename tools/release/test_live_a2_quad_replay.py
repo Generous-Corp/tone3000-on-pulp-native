@@ -252,8 +252,15 @@ class QuadReplay(unittest.TestCase):
         return dict(path=str(path), sha256=sha(payload))
 
     def repin(self):
-        lanes = [self.save(f'raw-{i}', raw) for i, raw in enumerate(self.raws)]
+        lanes = []
+        for i, raw in enumerate(self.raws):
+            (self.root / f'lane-{i}').mkdir(exist_ok=True)
+            lanes.append(self.save(f'lane-{i}/raw', raw))
         self.manifest['raw_lanes'] = lanes
+        self.repin_manifest()
+
+    def repin_manifest(self):
+        lanes = self.manifest['raw_lanes']
         ref = self.save('replay', self.manifest)
         self.item.update(a2_replay=ref['path'], a2_replay_sha256=ref['sha256'])
         self.receipt.update(a2_replay_sha256=ref['sha256'], a2_raw_lane_sha256=[r['sha256'] for r in lanes])
@@ -261,6 +268,22 @@ class QuadReplay(unittest.TestCase):
     def check(self):
         return replay.verify(self.receipt, self.item, read_json=gate.read_json,
                              read_regular_file=gate.read_regular_file, expected_source_sha=self.source_pin)
+
+    def test_each_quad_lane_requires_staged_raw_name(self):
+        pins = self.receipt['a2_raw_lane_sha256']
+        for index, ref in enumerate(self.manifest['raw_lanes']):
+            with self.subTest(lane=index):
+                staged = Path(ref['path'])
+                native = self.root / f'lane-{index}-raw-a2.json'
+                native.write_bytes(staged.read_bytes())
+                self.assertEqual(sha(native.read_bytes()), pins[index])
+                ref['path'] = str(native)
+                self.repin_manifest()
+                with self.assertRaisesRegex(ValueError, rf'raw lane {index} requires raw\.json'):
+                    self.check()
+                ref['path'] = str(staged)
+        self.repin_manifest()
+        self.assertEqual(self.check()['a2_raw_lane_sha256'], pins)
 
     def test_repinned_manifest_encodings_match_producer_and_replay(self):
         ref = self.manifest['quad_evidence']
