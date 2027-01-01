@@ -173,6 +173,14 @@ class Publication(CalibrationFixture, unittest.TestCase):
                 patch("os.fdopen", side_effect=AssertionError("opened oversized receipt")):
             self.assert_local_failure("^FAIL: installer receipt is too large or changed while reading$")
 
+    def test_publication_only_preserves_exact_live_diagnostics(self):
+        for reason in ("host app identity changed", "raw A2 lane export reused across cells"):
+            with self.subTest(reason=reason):
+                self.live.side_effect = ValueError(reason)
+                self.assert_local_failure("^FAIL: " + reason + "$")
+                self.live.side_effect = ValueError(reason + " private-canary")
+                self.assert_local_failure("^FAIL: invalid or unavailable live evidence$")
+
     def test_publication_sanitizes_nested_evidence_errors(self):
         for error in (ValueError("invalid /private/model.nam"), OSError("private-model-canary.nam"),
                       ValueError("the original frames must be a whole number, not 'private-take-canary.wav'")):

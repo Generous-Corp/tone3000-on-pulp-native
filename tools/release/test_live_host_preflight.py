@@ -482,7 +482,11 @@ class LiveHostPreflight(unittest.TestCase):
             with self.subTest(key=key):
                 manifest = deepcopy(self.manifest)
                 manifest["hosts"]["reaper"][key] = value
-                self.run_preflight(blocked=True, manifest=manifest)
+                result = self.run_preflight(blocked=True, manifest=manifest)
+                if key == "present":
+                    self.assertEqual(result["reason"], "reaper host missing or malformed")
+                elif key in ("build", "bundle_id"):
+                    self.assertEqual(result["reason"], "reaper host identity changed")
         self.select("Standalone")
         self.manifest["hosts"]["standalone"]["path"] = str(self.sample.hosts["logic"])
         self.run_preflight(blocked=True)
