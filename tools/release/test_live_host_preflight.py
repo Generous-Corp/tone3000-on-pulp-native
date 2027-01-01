@@ -44,8 +44,12 @@ class LiveHostPreflight(unittest.TestCase):
                          else self.sample.inventory(fmt, version=self.sample.approval["version"]))
         self.bundle = Path(self.manifest["plugin"]["path"])
         self.module = self.bundle / "Contents/MacOS" / preflight.installer.NAME
+        self.repin(fmt)
+
+    def repin(self, fmt, tail=b""):
+        """Rewrite the selected module with a tail, then pin the new bundle bytes everywhere."""
         kind = 2 if fmt == "Standalone" else 8
-        self.module.write_bytes(struct.pack("<10I", 0xfeedfacf, 0x0100000c, 0, kind, 1, 8, 0, 0, 1, 8))
+        self.module.write_bytes(struct.pack("<10I", 0xfeedfacf, 0x0100000c, 0, kind, 1, 8, 0, 0, 1, 8) + tail)
         self.payload = preflight.gate.bundle_sha256(self.bundle)
         self.manifest["plugin"]["sha256"] = self.payload
         if fmt == "AAX":
@@ -291,6 +295,67 @@ class LiveHostPreflight(unittest.TestCase):
                             self.assertNotIn("reason", row)
         for cells in seen.values():
             self.assertEqual(cells, preflight.gate.CELLS)
+
+    def test_four_lane_standalone_marker_unblocks_only_its_own_tier_cells(self):
+        self.prepare_v005()
+        marker = b"\0" + preflight.QUAD_LANES_MARKER + b"\0"
+        self.select("Standalone")
+        for tier in ("A2Lite", "A2Full"):
+            with self.subTest(tier=tier):
+                self.repin("Standalone", marker)
+                report = self.run_preflight(release_version="0.0.5", a2_tier=tier)
+                self.assertEqual(report["status"], "ready_for_manual_observation")
+                self.assertEqual(len(report["cells"]), 18)
+                self.assertEqual({row["result"] for row in report["cells"]}, {"pending"})
+                self.assertTrue(all("reason" not in row for row in report["cells"]))
+                self.assertNotIn("reason", report)
+                self.assertEqual([c["status"] for c in report["required_collections"]], ["pending"] * 3)
+                self.assertEqual([c["blocked_cell_count"] for c in report["required_collections"]], [0, 0, 0])
+                self.assertTrue(all("reason" not in c for c in report["required_collections"]))
+                self.assertEqual(report["required_collection_size"], 90)
+                self.assertIn("--a2-lanes 4", report["manual_checklist"][2]["instruction"])
+                self.assertNotIn("Use only the pending one-instance rows", report["manual_checklist"][2]["instruction"])
+                self.assertEqual(report["standalone_four_lane"]["status"], "present_in_module")
+                self.assertEqual(report["installed_module"]["sha256"], samples.digest(self.module))
+                self.assertTrue(report["a2_capture"]["required"])
+
+    def test_four_lane_cells_stay_blocked_without_the_exact_marker_in_the_standalone_module(self):
+        self.prepare_v005()
+        marker = preflight.QUAD_LANES_MARKER
+        cases = {"absent": b"", "wrong version": marker.replace(b"v1", b"v2"), "truncated": marker[:-1],
+                 "spaced": marker.replace(b".", b" ")}
+        self.select("Standalone")
+        for name, tail in cases.items():
+            with self.subTest(case=name):
+                self.repin("Standalone", tail)
+                report = self.run_preflight(release_version="0.0.5", a2_tier="A2Lite", blocked_cells=True)
+                blocked = [row for row in report["cells"] if row["result"] == "blocked"]
+                self.assertEqual(len(blocked), 9)
+                self.assertEqual([c["blocked_cell_count"] for c in report["required_collections"]], [0, 9, 9])
+                self.assertNotIn("standalone_four_lane", report)
+        # A plug-in module cannot vouch for the Standalone app, whatever bytes it carries.
+        self.select("VST3")
+        self.repin("VST3", marker)
+        report = self.run_preflight(release_version="0.0.5", a2_tier="A2Lite")
+        self.assertEqual([c["status"] for c in report["required_collections"]], ["pending", "blocked", "blocked"])
+        self.assertNotIn("standalone_four_lane", report)
+
+    def test_marker_is_the_exact_string_the_app_embeds_and_prints(self):
+        header = (Path(__file__).resolve().parents[2] / "native/src/QuadProcessor.hpp").read_text()
+        self.assertIn('inline constexpr char quadLanesMarker[] = "%s";' % preflight.QUAD_LANES_MARKER.decode(), header)
+        main = (Path(__file__).resolve().parents[2] / "native/src/main.cpp").read_text()
+        self.assertIn("std::cout << t3k::quadLanesMarker", main)
+
+    def test_four_lane_marker_does_not_change_a_baseline_preflight(self):
+        self.prepare_v005()
+        self.select("Standalone")
+        self.repin("Standalone", preflight.QUAD_LANES_MARKER)
+        report = self.run_preflight(release_version="0.0.5")
+        self.assertEqual(len(report["cells"]), 18)
+        self.assertNotIn("a2_tier", report)
+        self.assertEqual(report["required_collections"][0]["status"], "pending")
+        self.assertEqual(report["required_collections"][0]["blocked_cell_count"], 0)
+        self.assertIn("four app copies", report["manual_checklist"][2]["instruction"])
 
     def test_v004_cpu_manual_steps_match_each_format(self):
         dropped = ("measured latency", "output SHA-256")

@@ -288,8 +288,10 @@ Use one row per independent instance, including for a single instance.
   for each live processor in both its binding and its capture lane. Copy the
   process ID from the observed owner of the loaded module. Preserve the
   processor IDs from the same run through capture. Four open copies with
-  one GPU owner can only prove the ordinary baseline. Keep this cell
-  blocked until the app captures all four processors in the same window.
+  one GPU owner can only prove the ordinary baseline. Start the app with
+  `--a2-lanes 4` to run four independent processors in its one process
+  (see "Four lanes in one Standalone process" below). The cell stays blocked
+  when the installed app lacks that support.
 - `a2_lane_evidence` records `excitation_sha256`, `output_sha256`, `gpu_status`,
   `added_latency_samples`, `fallback_blocks`, `gpu_blocks` and `deadline_met`.
   Use distinct inputs and retain their recordings and the corresponding outputs.
@@ -617,17 +619,66 @@ Each v0.0.5 collection requires all 90 cells across five formats, 44.1, 48
 and 96 kHz, 32, 64 and 128 frames, with one and four instances. No blocked
 cell can be skipped or replaced with a baseline receipt.
 
-**Explicit Standalone tiers.** Before collection, preflight marks the nine
-four-instance cells in each of `A2Lite` and `A2Full` as `blocked`. Each
-requires four independent GPU processors in one app process, with one active
-A2 stage per processor and uninterrupted GPU delivery on every lane. Four
-stages in series cannot qualify. The current app cannot provide that setup.
-Four application copies have only one GPU owner and provide baseline proof only.
+**Explicit Standalone tiers.** Each four-instance cell in `A2Lite` and
+`A2Full` requires four independent GPU processors in one app process, with one
+active A2 stage per processor and uninterrupted GPU delivery on every lane.
+Four stages in series cannot qualify. Four application copies have only one GPU
+owner and provide baseline proof only.
 
-With valid inputs the explicit Standalone preflight exits 2 with status
-`blocked` and retains all 18 rows. The nine one-instance rows remain
-`pending` and can be collected independently with their own tier captures.
-Both explicit collections remain blocked at 81 usable cells out of 90 each.
+Preflight marks the nine four-instance cells of each tier as `blocked` unless
+the installed Standalone module it pins carries the marker
+`tone3000.standalone-quad-lanes.v1`, which the app embeds only when it can run
+four lanes (`--a2-lanes-support` prints it). Without the marker the explicit
+Standalone preflight exits 2 with status `blocked`, retains all 18 rows and marks
+the nine one-instance rows `pending`. Both explicit collections then remain
+blocked at 81 usable cells out of 90 each. With the marker, the nine cells are
+`pending`, the report carries `standalone_four_lane`, and the preflight
+checklist tells the operator to start the app with `--a2-lanes 4`. The marker
+only says the app can host four lanes. The receipt verifier still requires a
+positive `process_id` equal to the loaded module's, and a distinct positive
+`processor_id` for each lane, in the binding and in the capture lane.
+
+### Four lanes in one Standalone process
+
+The default Standalone is unchanged: one processor, CPU, the same Login and
+Logout. Four lanes are an explicit opt-in so that a tester starts them on
+purpose:
+
+```
+TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
+```
+
+- `--a2-lanes` accepts only `1` (the default) or `4`. Any other count is refused.
+- Every lane is a distinct processor with its own parameters, histories and A2
+  stage. `--model` and `--cabinet` load into every lane. `--lane-model N=file`
+  and `--lane-cabinet N=file` override one lane. `--a2-tier lite|full` selects
+  the tier in every lane. `--a2-gpu on|off` sets the GPU request in every lane.
+- The four lanes share the one process and so the one A2 GPU owner.
+- Every lane receives the same device input, except during a qualification
+  capture, when each lane receives its own deterministic path of the fixture
+  (offset and gain per lane, see `native/src/A2LaneAudio.hpp`) so the four
+  excitations differ.
+- Lane outputs are never mixed. The device hears one lane, the heard lane,
+  lane 0 unless `--a2-heard-lane N` says otherwise. The editor is bound to the
+  heard lane, so its controls, model picker and Audio Stats describe that lane
+  only. The other lanes are silent at the device and are configured from the
+  command line.
+- `--a2-lane-fixture <48 kHz stereo WAV> --a2-lane-evidence <directory>
+  [--a2-lane-warmup <seconds>]` records one window of all four lanes, after a
+  warmup, from the same callbacks. The fixture must already be at the device
+  rate, stereo and long enough for the whole window. The app writes
+  `lane-evidence.json` and, per lane, 32-bit float stereo WAVs of the input and
+  output (`lane-N-input.wav`, `lane-N-output.wav`) with their SHA-256. The JSON
+  carries the app `process_id` and each lane's `processor_id` (positive,
+  distinct, stable for the run), each lane's own callback window (start and end
+  clock readings, GPU and fallback block counters before and after) and
+  `complete`, `recorder_valid` and `windows_aligned` flags. A capture whose
+  lanes did not all cover the same callbacks, or any of whose callbacks was
+  invalid, is reported as `complete: false`. It is never patched up.
+- This file is raw app-side evidence. It is not a `tone3000.live-a2-capture.v1`
+  record: the host schedule (`scheduled_start_ns`, deadlines) and the
+  receipt's observations are still supplied independently, and the verifier's
+  checks are unchanged.
 
 **DAW formats.** For baseline and both explicit tiers, every instance must
 run A2 on the GPU. Use four independent processors in one host process for

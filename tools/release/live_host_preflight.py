@@ -41,6 +41,12 @@ STANDALONE_TIER_REASON = (
     "Four app copies have only one GPU owner and prove the baseline only. "
     "Standalone one-instance rows remain usable."
 )
+# The Standalone prints this and embeds it only when it can run four independent processors in one
+# app process (native/src/QuadProcessor.hpp, started with --a2-lanes 4). The installed module itself is
+# read and pinned by this command, so the marker describes exactly the bytes under test. The live
+# verifier still requires the process and processor IDs in every four-instance receipt and capture.
+QUAD_LANES_MARKER = b"tone3000.standalone-quad-lanes.v1"
+QUAD_LANES_START = "Start the app with --a2-lanes 4. Use its own settings to stop and restart audio."
 
 
 def receipt_field_sets(fmt, on_cpu, a2_tier):
@@ -56,26 +62,31 @@ def receipt_field_sets(fmt, on_cpu, a2_tier):
     return required, allowed
 
 
-def collection_requirements(release_version, a2_tier):
-    """Describe collection inputs without claiming any collection evidence exists."""
+def collection_requirements(release_version, a2_tier, standalone_lanes=False):
+    """Describe collection inputs without claiming any collection evidence exists.
+
+    Only a Standalone preflight whose module carries the four-lane marker can say the four-instance
+    Standalone tier cells are collectable. Any other preflight cannot know, so it keeps them blocked."""
     if release_version != "0.0.5":
         return None
     return [
         {"name": name, "a2_tier": tier, "cell_count": len(gate.CELLS),
          "capture_required": tier is not None,
          "collection_entry_fields": sorted(gate.CELL_INPUTS if tier is not None else gate.ORDINARY_INPUTS),
-         "requested": tier == a2_tier, "status": "blocked" if tier else "pending",
-         "blocked_cell_count": len(BLOCKED_TIER_CELLS) if tier else 0,
-         **({"reason": STANDALONE_TIER_REASON} if tier else {})}
+         "requested": tier == a2_tier,
+         "status": "blocked" if tier and not standalone_lanes else "pending",
+         "blocked_cell_count": len(BLOCKED_TIER_CELLS) if tier and not standalone_lanes else 0,
+         **({"reason": STANDALONE_TIER_REASON} if tier and not standalone_lanes else {})}
         for name, tier in (("baseline", None), ("A2Lite", "A2Lite"), ("A2Full", "A2Full"))
     ]
 
 
-def manual_checklist(fmt, on_cpu, a2_tier=None):
+def manual_checklist(fmt, on_cpu, a2_tier=None, standalone_lanes=False):
     """The steps for one format. A test of A2 on the CPU records only what the operator sees and hears."""
     alone = fmt == "Standalone"
     if a2_tier is not None:
-        scope = "Use only the pending one-instance rows. " if alone else ""
+        scope = ("Use only the pending one-instance rows. " if alone and not standalone_lanes else
+                 QUAD_LANES_START + " " if alone else "")
         return (*CHECKLIST[:2],
                 f"{scope}Observe {a2_tier} on the GPU. Pin the independent callback capture for every lane.",
                 *CHECKLIST[3:])
@@ -185,7 +196,9 @@ def check_inputs(args):
     entry = module.lstat()
     require(stat.S_ISREG(entry.st_mode) and entry.st_mode & 0o111 and entry.st_size > 0,
             "expected a regular executable")
-    module_sha = hashlib.sha256(gate.read_regular_file(module, entry)).hexdigest()
+    module_bytes = gate.read_regular_file(module, entry)
+    module_sha = hashlib.sha256(module_bytes).hexdigest()
+    standalone_lanes = fmt == "Standalone" and QUAD_LANES_MARKER in module_bytes
     installer.check_bundle_identity(bundle, fmt, release_version=approved.version)
     record = gate.read_json(bundle / "Contents/Resources/pulp-build-info.json")
     installer.check_build_info(record, fmt, approved, approved.sdk_archive_sha256,
@@ -205,7 +218,7 @@ def check_inputs(args):
             continue
         row = {"sample_rate": rate, "block_size": block, "instance_count": instances,
                "result": "pending", "a1_gpu_observation": on_cpu and instances == 1}
-        if a2_tier is not None and cell in BLOCKED_TIER_CELLS:
+        if a2_tier is not None and cell in BLOCKED_TIER_CELLS and not standalone_lanes:
             row.update(result="blocked", reason=STANDALONE_TIER_REASON)
         cells.append(row)
     report = {
@@ -218,7 +231,7 @@ def check_inputs(args):
         "installed_module": {"path": str(module), "sha256": module_sha,
                              "device": entry.st_dev, "inode": entry.st_ino},
         "manual_checklist": [{"instruction": step, "result": "pending"}
-                             for step in manual_checklist(fmt, on_cpu, a2_tier)],
+                             for step in manual_checklist(fmt, on_cpu, a2_tier, standalone_lanes)],
         "cells": cells,
         "required_receipt_fields": sorted(required_fields),
         "allowed_receipt_fields": sorted(allowed_fields),
@@ -227,6 +240,8 @@ def check_inputs(args):
     }
     if any(row["result"] == "blocked" for row in cells):
         report.update(status="blocked", reason=STANDALONE_TIER_REASON)
+    if standalone_lanes:
+        report["standalone_four_lane"] = {"marker": QUAD_LANES_MARKER.decode(), "status": "present_in_module"}
     if a2_tier is not None:
         report.update(
             a2_tier=a2_tier,
@@ -237,7 +252,7 @@ def check_inputs(args):
                 "status": "expected_pinned_identity",
             },
         )
-    collections = collection_requirements(args.release_version, a2_tier)
+    collections = collection_requirements(args.release_version, a2_tier, standalone_lanes)
     if collections is not None:
         report["required_collections"] = collections
     return report
