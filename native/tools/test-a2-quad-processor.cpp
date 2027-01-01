@@ -19,6 +19,7 @@ inline std::function<void()> windowHook;
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <numeric>
 #include <set>
 #include <thread>
 #include <stdexcept>
@@ -458,42 +459,51 @@ void checkRefusals() {
 }
 
 // A complete four-lane result, built from rows, to prove what evaluate() accepts and what it refuses.
-t3k::QuadProcessor::CaptureResult syntheticResult() {
+t3k::QuadProcessor::CaptureResult syntheticResult(int sampleRate = rate, std::size_t blockSize = 128, std::size_t count = 512,
+                                                       std::int64_t startPhase = 0) {
   using Q = t3k::QuadProcessor;
   Q::CaptureResult result;
   result.processId = t3k::currentProcessId();
-  result.sampleRate = rate;
-  result.blockFrames = 128;
-  result.callbacks = 512;
+  result.sampleRate = sampleRate;
+  result.blockFrames = static_cast<std::uint32_t>(blockSize);
+  result.callbacks = count;
+  // One converter phase in [0, den) explains the whole counter: delivered(k) = floor((phase + k * num) / den).
+  const std::int64_t num = static_cast<std::int64_t>(blockSize) * 48000, den = static_cast<std::int64_t>(sampleRate) * 128;
+  const auto delivered = [&](std::size_t k) { return static_cast<std::uint64_t>((startPhase + static_cast<std::int64_t>(k) * num) / den); };
   result.recorderValid = result.recorderComplete = true;
   result.machNumer = result.machDenom = 1;
   result.heardLane = result.launchHeardLane = 0;
   result.heardMask = 1;
   result.fixtureSha256 = std::string(64, 'b');
-  result.fixtureFrames = 70000;
-  for (std::size_t j = 0; j < 512; ++j)
-    result.entries.push_back({1'000'000'000ull + j * 2'666'667ull, 5'000'000ull + j * 2'666'667ull, 0, 128, false,
+  // The recorder needs count * block frames plus the largest path offset (3).
+  result.fixtureFrames = count * blockSize + 3;
+  if (result.fixtureFrames != count * blockSize + t3k::A2LaneAudioRecorder::pathOffset(lanes - 1))
+    throw std::logic_error("the synthetic fixture must be frames + the largest path offset long");
+  for (std::size_t j = 0; j < count; ++j)
+    result.entries.push_back({1'000'000'000ull + j * 2'666'667ull, 5'000'000ull + j * 2'666'667ull, 0, static_cast<std::uint32_t>(blockSize), false,
                               1'000'000'000ull + j * 2'666'667ull + 900'000ull, 5'000'000ull + j * 2'666'667ull + 900'000ull});
   for (std::size_t i = 0; i < lanes; ++i) {
     Q::LaneResult lane;
     lane.index = i;
     lane.processorId = static_cast<std::uint32_t>(i + 1);
     // What the recorder gives lane i: fixture[n + offset] * gain of one lane 0 fixture (stereo planes, frames + 3 long).
-    lane.input.resize(512 * 128 * 2);
-    for (std::size_t n = 0; n < 512 * 128; ++n)
+    lane.input.resize(count * blockSize * 2);
+    for (std::size_t n = 0; n < count * blockSize; ++n)
       for (std::size_t c = 0; c < 2; ++c)
-        lane.input[c * 512 * 128 + n] = (0.1f + 0.0001f * static_cast<float>((n + t3k::A2LaneAudioRecorder::pathOffset(i)) % 997) +
+        lane.input[c * count * blockSize + n] = (0.1f + 0.0001f * static_cast<float>((n + t3k::A2LaneAudioRecorder::pathOffset(i)) % 997) +
                                  0.01f * static_cast<float>(c)) * t3k::A2LaneAudioRecorder::pathGain(i);
-    lane.output.assign(512 * 128 * 2, 0.2f + static_cast<float>(i));
+    lane.output.assign(count * blockSize * 2, 0.2f + static_cast<float>(i));
     lane.capture = std::make_unique<t3k::Processor::A2Capture>();
     lane.capture->singleRig = true;
     lane.capture->modelId = "synthetic";
+    // The A2 delay contract: six 128-frame quanta, rounded at the host rate (verify_live_host_receipt A2_ADDED_LATENCY).
+    lane.capture->addedLatency = (6 * 128 * sampleRate + 24000) / 48000;
     lane.capture->timing = std::make_unique<t3k::a2::CallbackWindow::Window>();
     auto& window = *lane.capture->timing;
-    window.count = window.target = 512;
-    window.rate = rate;
-    window.frames = 128;
-    for (std::size_t j = 0; j < 512; ++j) {
+    window.count = window.target = count;
+    window.rate = sampleRate;
+    window.frames = static_cast<std::uint32_t>(blockSize);
+    for (std::size_t j = 0; j < count; ++j) {
       auto& row = window.blocks[j];
       // Each lane starts at its own time inside the shared cycle, later for later lanes.
       row.cycleNs = result.entries[j].steadyNs;
@@ -502,12 +512,12 @@ t3k::QuadProcessor::CaptureResult syntheticResult() {
       row.startTicks = result.entries[j].machTicks + (row.startNs - row.cycleNs);
       row.endTicks = row.startTicks + 100'000;
       row.before.live = row.after.live = true;
-      row.frames = 128;
+      row.frames = static_cast<std::uint32_t>(blockSize);
       row.rigGeneration = 7;
-      row.sampleRate = rate;
+      row.sampleRate = sampleRate;
       row.realtime = true;
-      row.before.gpuBlocks = 1000 + j;
-      row.after.gpuBlocks = 1001 + j;
+      row.before.gpuBlocks = 1000 + delivered(j);
+      row.after.gpuBlocks = 1000 + delivered(j + 1);
     }
     result.lanes.push_back(std::move(lane));
   }
@@ -712,17 +722,6 @@ void checkRawRowsAndCompleteness() {
          auto& b = r.lanes[1].capture->timing->blocks;
          for (std::size_t j = 0; j < 512; ++j) { b[j].before.gpuBlocks = j ? 1512 : 1000; b[j].after.gpuBlocks = 1512; } },
        "\"gpu_blocks\":1512", "per-callback pacing"},
-      {"legal steps 0,1,1,0 break the phase", [](Q::CaptureResult& r) {
-         // Every step is floor or ceil of 0.5 and the prefixes stay near the line, but no one phase explains them.
-         // Rewrite callbacks 0..3 of a 64-frame capture as 0,1,1,0 and leave the rest of the schedule alone.
-         auto& b = r.lanes[1].capture->timing->blocks;
-         for (auto& row : b) row.frames = 64;
-         r.blockFrames = 64;
-         std::uint64_t count = 1000;
-         for (std::size_t j = 0; j < 512; ++j) {
-           const std::uint64_t step = j < 4 ? (j == 1 || j == 2) : (j % 2 == 1);
-           b[j].before.gpuBlocks = count; count += step; b[j].after.gpuBlocks = count; } },
-       "\"outer_index\":100", "per-callback pacing"},
       {"two deliveries then none", [](Q::CaptureResult& r) {
          // Endpoints, continuity and the total are kept; a 48 kHz / 128 frame callback selects exactly one quantum.
          auto& b = r.lanes[1].capture->timing->blocks;
@@ -790,6 +789,86 @@ void checkRawRowsAndCompleteness() {
 }
 
 // A callback that cannot be processed mid-capture ends it as missed, and every recorded row is whole.
+// The pacing rule at other rates and block sizes, and with a nonzero starting phase.
+void checkPacingAtOtherRates() {
+  using Q = t3k::QuadProcessor;
+  struct Cell { int rate; std::size_t block, count; };
+  // Lanes whose own reasons name the pacing rule.
+  const auto pacingLanes = [](const Q::CaptureResult& r) {
+    std::set<std::string> named;
+    for (const auto& reason : r.reasons)
+      if (has(reason, "per-callback pacing")) named.insert(reason.substr(0, 7));
+    return named;
+  };
+  const auto pace = [](Q::CaptureResult& r, std::size_t lane, const std::vector<std::uint64_t>& steps) {
+    auto& rows = r.lanes[lane].capture->timing->blocks;
+    std::uint64_t count = 1000;
+    for (std::size_t j = 0; j < steps.size(); ++j) {
+      rows[j].before.gpuBlocks = count;
+      count += steps[j];
+      rows[j].after.gpuBlocks = count;
+    }
+    Q::evaluate(r);
+  };
+  const auto only = [](std::size_t lane) { return std::set<std::string>{"lane " + std::to_string(lane) + " "}; };
+  for (const Cell cell : {Cell{44100, 128, 588}, Cell{48000, 64, 512}, Cell{96000, 128, 512}}) {
+    const auto label = std::to_string(cell.rate) + "/" + std::to_string(cell.block);
+    const std::int64_t den = static_cast<std::int64_t>(cell.rate) * 128;
+    for (const std::int64_t phase : {std::int64_t{0}, den / 2, den * 7 / 10, den - 1}) {
+      auto result = syntheticResult(cell.rate, cell.block, cell.count, phase);
+      check(result.complete, label + " phase " + std::to_string(phase) + ": a paced capture must be complete: " +
+                                 (result.reasons.empty() ? std::string() : result.reasons.front()));
+    }
+    auto clean = syntheticResult(cell.rate, cell.block, cell.count);
+    std::vector<std::uint64_t> steps(cell.count);
+    for (std::size_t j = 0; j < cell.count; ++j) {
+      const auto& row = clean.lanes[1].capture->timing->blocks[j];
+      steps[j] = row.after.gpuBlocks - row.before.gpuBlocks;
+    }
+    auto sorted = steps;
+    std::sort(sorted.begin(), sorted.end(), std::greater<>());
+    std::vector<std::uint64_t> all(cell.count, 0);
+    all[0] = std::accumulate(steps.begin(), steps.end(), std::uint64_t{0});
+    // Every negative schedule on each lane in turn: disabling phase enforcement on any one lane fails a check.
+    for (std::size_t lane = 0; lane < lanes; ++lane) {
+      if (sorted != steps) {
+        auto result = syntheticResult(cell.rate, cell.block, cell.count);
+        pace(result, lane, sorted);
+        check(!result.complete && pacingLanes(result) == only(lane),
+              label + ": legal steps front-loaded on lane " + std::to_string(lane) + " must break that lane's phase only");
+      }
+      auto burst = syntheticResult(cell.rate, cell.block, cell.count);
+      pace(burst, lane, all);
+      check(!burst.complete && pacingLanes(burst) == only(lane),
+            label + ": every block in lane " + std::to_string(lane) + "'s first callback must be refused on that lane only");
+    }
+  }
+  // 48 kHz / 64: 0,1,1,0 then 254 x (0,1). Every step and every prefix bound is legal but no common phase exists.
+  {
+    auto baseline = syntheticResult(48000, 64, 512);
+    check(baseline.complete && baseline.reasons.empty(), "the valid four-lane 48 kHz / 64 baseline must be complete");
+    for (std::size_t i = 0; i < lanes; ++i)
+      check(baseline.lanes[i].capture->timing->blocks[0].frames == 64, "every baseline lane is at 64 frames");
+    std::vector<std::uint64_t> steps{0, 1, 1, 0};
+    for (int i = 0; i < 254; ++i) { steps.push_back(0); steps.push_back(1); }
+    check(steps.size() == 512, "the impossible schedule is 512 callbacks");
+    for (std::size_t lane = 0; lane < lanes; ++lane) {
+      auto result = syntheticResult(48000, 64, 512);
+      pace(result, lane, steps);
+      check(!result.complete && pacingLanes(result) == only(lane),
+            "0,1,1,0 then 254 x 0,1 on lane " + std::to_string(lane) + " must be refused on that lane only");
+    }
+  }
+  // A valid nonzero starting phase at 48 kHz / 64 delivers 1,0,1,0...: the same total, a different phase.
+  {
+    auto result = syntheticResult(48000, 64, 512);
+    std::vector<std::uint64_t> steps;
+    for (int i = 0; i < 256; ++i) { steps.push_back(1); steps.push_back(0); }
+    pace(result, 1, steps);
+    check(result.complete, "1,0,1,0... is a legal phase at 48 kHz / 64");
+  }
+}
+
 void checkMissedCallbackPath() {
   block = 64;
   auto host = makeQuad();
@@ -1475,6 +1554,7 @@ int main() {
     section("buffered-write-failure", checkBufferedWriteFailure);
     section("persistence", checkPersistence);
     section("fixture-loader", checkFixtureLoader);
+    section("pacing-at-other-rates", checkPacingAtOtherRates);
     section("missed-callback-path", checkMissedCallbackPath);
     section("mismatched-counts", checkMismatchedCounts);
     section("heard-lane-capture", checkHeardLaneCapture);

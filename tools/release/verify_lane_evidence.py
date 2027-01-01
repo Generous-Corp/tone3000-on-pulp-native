@@ -10,6 +10,7 @@ and its entry file both being repinned consistently to another lane.
 import hashlib
 import json
 import math
+import os
 import stat
 import sys
 from array import array
@@ -25,6 +26,11 @@ CALLBACK_CAPACITY = {44100: 588, 48000: 512, 96000: 512}
 BLOCK_SIZES = (32, 64, 128)
 # The native loader reads at most 256 MiB (FixtureLoad.hpp) and a stereo frame is at least four bytes.
 MAX_FIXTURE_FRAMES = (256 << 20) // 4
+MAX_FIXTURE_BYTES = 256 << 20  # FixtureLoad.hpp refuses a file larger than this before reading it
+# The A2 stage delay contract of verify_live_host_receipt.py (A2_ADDED_LATENCY): five lead quanta and one adapter
+# quantum, rounded at the host rate. A test pins equality with that module.
+A2_STAGE_DELAY = (5 + 1) * 128
+A2_ADDED_LATENCY = {rate: (A2_STAGE_DELAY * rate + 24000) // 48000 for rate in (44100, 48000, 96000)}
 PATHS = ((0, 1.0), (1, -0.75), (2, 0.5), (3, -0.25))
 
 
@@ -43,14 +49,85 @@ class EvidenceError(ValueError):
     pass
 
 
-def _read(path: Path) -> bytes:
+# Native representation bounds: Mach readings are unsigned 64-bit, the timebase fractions unsigned 32-bit.
+MACH_TICKS_MAX = (1 << 64) - 1
+MACH_TIMEBASE_MAX = (1 << 32) - 1
+# Evidence files are small (the manifest and rows well under 1 MiB, a payload under 1 MiB); this bounds every read.
+MAX_EVIDENCE_BYTES = 64 << 20
+
+
+def read_exact_bounded(fd: int, limit: int, role: str, minimum: int = 0) -> bytes:
+    """Read the whole of an open file exactly as observed: refuse a size above `limit`, read at most size + 1 bytes
+    and refuse any length other than the size, so a file that grew or shrank while it was read is not accepted.
+    Failures name the role only, never a path or a value."""
+    failure = ValueError(f"{role} is too large or changed while reading")
+    size = os.fstat(fd).st_size  # the one observation of the size: every later decision uses this value
+    if size < minimum:
+        raise ValueError(f"{role} is smaller than its minimum size")
+    if size > limit:
+        raise failure
+    chunks, remaining = [], size + 1
+    while remaining > 0:
+        chunk = os.read(fd, remaining)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    data = b"".join(chunks)
+    if len(data) != size:
+        raise failure
+    return data
+
+
+def _read(path: Path, role: str = "evidence file") -> bytes:
     """Every file is read exactly once; the bytes returned are the ones hashed, parsed and compared."""
-    return Path(path).read_bytes()
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        raise EvidenceError(f"{role} is missing") from None
+    except OSError:
+        raise EvidenceError(f"{role} cannot be opened") from None
+    try:
+        return read_exact_bounded(fd, MAX_EVIDENCE_BYTES, role)
+    except EvidenceError:
+        raise
+    except ValueError as error:
+        raise EvidenceError(str(error)) from None
+    except OSError:
+        raise EvidenceError(f"{role} cannot be read") from None
+    finally:
+        os.close(fd)
+
+
+def _read_fixture(path) -> bytes:
+    """A fixture file as the native loader reads it (FixtureLoad.hpp loadFixtureFile): one observed size that is
+    nonzero and within the cap, then a read of exactly that many bytes with nothing after them. A file that is
+    larger than the cap, or grew or shrank while it was read, is refused before anything is hashed."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        raise EvidenceError("the fixture is missing or cannot be opened") from None
+    try:
+        return read_exact_bounded(fd, MAX_FIXTURE_BYTES, "the fixture", minimum=1)
+    except EvidenceError:
+        raise
+    except ValueError as error:
+        raise EvidenceError(str(error)) from None
+    except OSError:
+        raise EvidenceError("the fixture cannot be read") from None
+    finally:
+        os.close(fd)
 
 
 def _read_child(directory: Path, name: str, identities=None) -> bytes:
     path = directory / name
-    info = path.stat(follow_symlinks=False)
+    role = "lane evidence" if name == "lane-evidence.json" else "evidence file"
+    try:
+        info = path.stat(follow_symlinks=False)
+    except FileNotFoundError:
+        raise EvidenceError(f"{role} is missing") from None
+    except OSError:
+        raise EvidenceError(f"{role} cannot be read") from None
     if path.resolve().parent != directory.resolve() or not stat.S_ISREG(info.st_mode):
         raise EvidenceError(f"{name} must be a regular, nonsymlink file inside the evidence directory")
     if identities is not None:
@@ -58,16 +135,22 @@ def _read_child(directory: Path, name: str, identities=None) -> bytes:
         if identity in identities:
             raise EvidenceError(f"{name} aliases another evidence artifact")
         identities.add(identity)
-    return _read(path)
+    return _read(path, role)
 
 
 def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _uint(value, label, *, minimum=0):
-    if type(value) is not int or value < minimum:
-        raise EvidenceError(f"{label} must be a whole number, not {value!r}")
+UINT64_MAX = (1 << 64) - 1
+UINT32_MAX = (1 << 32) - 1  # process and processor ids, sample rate, block size and per-callback frames are uint32
+
+
+def _uint(value, label, *, minimum=0, maximum=UINT64_MAX):
+    """A whole number within its native width (unsigned 64-bit unless a caller says narrower). The message names the
+    label only: the supplied value is never echoed."""
+    if type(value) is not int or value < minimum or value > maximum:
+        raise EvidenceError(f"{label} must be a whole number within its native range")
     return value
 
 
@@ -76,7 +159,7 @@ def _wav_shape(wav: bytes, label: str):
     try:
         return derive_live_fixture._float_wav_shape(wav)
     except derive_live_fixture.FixtureError as error:
-        raise EvidenceError(f"{label}: {error}") from error
+        raise EvidenceError(f"{label} is not a valid WAV file") from error
 
 
 def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, lane=None, heard=None, gpu_bounds=None, single_rig=None, complete=False, quanta=None):
@@ -88,14 +171,14 @@ def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, la
     generations = set()
     for offset, row in enumerate(rows):
         if not isinstance(row, dict) or _uint(row.get(key), f"{label} {key}") != first + offset:
-            raise EvidenceError(f"{label} outer indices must run {first}..{first + count - 1} once each, in order")
+            raise EvidenceError(f"{label} outer indices must run consecutively from the first, once each, in order")
         if lane is not None and _uint(row.get("lane"), f"{label} lane") != lane:
             raise EvidenceError(f"{label} row names another lane")
         if heard is not None and _uint(row.get("heard_lane_index"), f"{label} heard_lane_index") != heard:
             raise EvidenceError("a callback entry row names another heard lane")
-        if _uint(row.get("frames"), f"{label} frames", minimum=1) != frames:
+        if _uint(row.get("frames"), f"{label} frames", minimum=1, maximum=UINT32_MAX) != frames:
             raise EvidenceError(f"{label} frames differ from the window block size")
-        if rate is not None and _uint(row.get("sample_rate"), f"{label} sample_rate", minimum=1) != rate:
+        if rate is not None and _uint(row.get("sample_rate"), f"{label} sample_rate", minimum=1, maximum=UINT32_MAX) != rate:
             raise EvidenceError(f"{label} sample rate differs from the window")
         if single_rig is not None:
             generations.add(_uint(row.get("rig_generation"), f"{label} rig_generation"))
@@ -159,11 +242,20 @@ def _complete_timing(manifest, entries, lanes):
     clock = manifest.get("clock", {})
     if not isinstance(clock, dict):
         raise EvidenceError("clock metadata must be an object")
-    numer = _uint(clock.get("mach_timebase_numer", 0), "Mach timebase numerator")
-    denom = _uint(clock.get("mach_timebase_denom", 0), "Mach timebase denominator")
-    ticks_present = numer or denom or any(entry.get("observed_entry_mach_ticks", 0) or entry.get("outer_exit_mach_ticks", 0)
-                                        for entry in entries) or any(row.get("start_mach_ticks", 0) or row.get("end_mach_ticks", 0)
-                                                                    for lane in lanes for row in lane)
+    numer = _uint(clock.get("mach_timebase_numer", 0), "Mach timebase numerator", maximum=MACH_TIMEBASE_MAX)
+    denom = _uint(clock.get("mach_timebase_denom", 0), "Mach timebase denominator", maximum=MACH_TIMEBASE_MAX)
+    # A tick key that is present must be an unsigned integer whatever it holds; only an absent key, or an integer
+    # zero, says the clock was not recorded. Truthiness would let false, 0.0, {}, [], null and "" pass as absent.
+    ticks_present = bool(numer or denom)
+    for entry in entries:
+        for key in ("observed_entry_mach_ticks", "outer_exit_mach_ticks"):
+            if key in entry and _uint(entry[key], key):
+                ticks_present = True
+    for lane in lanes:
+        for row in lane:
+            for key in ("start_mach_ticks", "end_mach_ticks"):
+                if key in row and _uint(row[key], key):
+                    ticks_present = True
     if ticks_present and (not numer or not denom):
         raise EvidenceError("Mach readings require a positive timebase")
     previous_exit = 0
@@ -190,12 +282,15 @@ def _complete_timing(manifest, entries, lanes):
             tick_exit = _uint(entry.get("outer_exit_mach_ticks"), "Mach exit", minimum=1)
             if tick_entry <= previous_tick_entry or tick_entry < previous_tick_exit or tick_exit < tick_entry:
                 raise EvidenceError("complete Mach outer intervals must increase without overlap")
+            # Every converted reading is a native uint64 of nanoseconds; the producer refuses one that overflows.
+            if tick_entry * numer // denom > UINT64_MAX or tick_exit * numer // denom > UINT64_MAX:
+                raise EvidenceError("a converted Mach outer reading exceeds unsigned 64-bit nanoseconds")
             previous_tick_end = tick_entry
             for lane in lanes:
                 row = lane[index]
                 start = _uint(row.get("start_mach_ticks"), "Mach lane start", minimum=1)
                 end = _uint(row.get("end_mach_ticks"), "Mach lane end", minimum=1)
-                if start < previous_tick_end or end < start or end > tick_exit:
+                if start < previous_tick_end or end <= start or end > tick_exit:
                     raise EvidenceError("complete Mach lane intervals must be ordered inside the outer callback")
                 for field, ticks in (("start_mach_ns", start), ("end_mach_ns", end)):
                     if _uint(row.get(field), field) != ticks * numer // denom:
@@ -220,7 +315,7 @@ def _fixture_samples(data: bytes):
     try:
         rate, _, planes = derive_live_fixture.read_wav(data)
     except derive_live_fixture.FixtureError as error:
-        raise EvidenceError(f"the fixture cannot be read: {error}") from error
+        raise EvidenceError("the fixture cannot be read") from error
     return rate, array("f", [planes[channel][n] for n in range(len(planes[0])) for channel in (0, 1)])
 
 
@@ -242,9 +337,9 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
     heard = _uint(manifest.get("heard_lane_index"), "heard_lane_index")
     launch = _uint(manifest.get("launch_heard_lane_index"), "launch_heard_lane_index")
     mask = _uint(manifest.get("observed_heard_lane_mask"), "observed_heard_lane_mask")
-    rate = _uint(manifest.get("sample_rate"), "sample_rate", minimum=1)
+    rate = _uint(manifest.get("sample_rate"), "sample_rate", minimum=1, maximum=UINT32_MAX)
     count = _uint(manifest.get("callback_count"), "callback_count", minimum=1)
-    block_size = _uint(manifest.get("block_size"), "block_size", minimum=1)
+    block_size = _uint(manifest.get("block_size"), "block_size", minimum=1, maximum=UINT32_MAX)
     expected_frames = count * block_size
     if _uint(manifest.get("frames"), "frames", minimum=1) != expected_frames:
         raise EvidenceError("manifest frames differ from the window frame count")
@@ -259,7 +354,7 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
         raise EvidenceError("the lane copied to the device is not the lane chosen at launch")
     if expected_heard_lane is not None:
         if type(expected_heard_lane) is not int or heard != expected_heard_lane:
-            raise EvidenceError(f"heard_lane_index is {heard}, not the requested {expected_heard_lane}")
+            raise EvidenceError("heard_lane_index is not the requested lane")
     if manifest.get("heard_lane_fixed") is not True:
         raise EvidenceError("the heard lane must be fixed for the window")
     lanes = manifest.get("lanes")
@@ -268,7 +363,7 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
     window_id = manifest.get("window_id")
     if type(window_id) is not str or not window_id:
         raise EvidenceError("window_id must be a nonempty string")
-    process_id = _uint(manifest.get("process_id"), "process_id", minimum=1)
+    process_id = _uint(manifest.get("process_id"), "process_id", minimum=1, maximum=UINT32_MAX)
     first_cycle = _uint(manifest.get("first_cycle_ns"), "first_cycle_ns", minimum=1)
     last_cycle = _uint(manifest.get("last_cycle_ns"), "last_cycle_ns", minimum=1)
     if window_id != f"w-{process_id}-{rate}-{first_cycle}-{last_cycle}":
@@ -278,7 +373,7 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
         if rate not in CALLBACK_CAPACITY or block_size not in BLOCK_SIZES:
             raise EvidenceError("the recorder only records 44100, 48000 or 96000 Hz in 32, 64 or 128 frame callbacks")
         if count != CALLBACK_CAPACITY[rate]:
-            raise EvidenceError(f"a complete capture at {rate} Hz has {CALLBACK_CAPACITY[rate]} callbacks, not {count}")
+            raise EvidenceError(f"a complete capture at {rate} Hz has {CALLBACK_CAPACITY[rate]} callbacks, and this one does not")
         fixture_digest = manifest.get("fixture_sha256")
         if type(fixture_digest) is not str or len(fixture_digest) != 64 or \
                 any(c not in "0123456789abcdef" for c in fixture_digest):
@@ -320,13 +415,17 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
             raise EvidenceError(f"lane {index} window_target is smaller than its callback count")
         gpu_bounds = (_uint(lane.get("initial_gpu_blocks"), f"lane {index} initial_gpu_blocks"),
                       _uint(lane.get("final_gpu_blocks"), f"lane {index} final_gpu_blocks"))
-        ids.add(_uint(lane.get("processor_id"), f"lane {index} processor_id", minimum=1))
+        ids.add(_uint(lane.get("processor_id"), f"lane {index} processor_id", minimum=1, maximum=UINT32_MAX))
         if manifest["complete"]:
+            latency = lane.get("added_latency_samples")
+            if type(latency) is not int or latency != A2_ADDED_LATENCY[rate]:
+                raise EvidenceError(f"lane {index} added_latency_samples must be the integer {A2_ADDED_LATENCY[rate]} "
+                                    f"the A2 delay contract gives at {rate} Hz")
             offset, gain = PATHS[index]
             if _uint(lane.get("path_offset_frames"), f"lane {index} path_offset_frames") != offset or \
                     type(lane.get("path_gain")) not in (int, float) or lane["path_gain"] != gain:
                 raise EvidenceError(f"lane {index} does not use the recorder's path (offset {offset}, gain {gain})")
-        if _uint(lane.get("process_id"), f"lane {index} process_id", minimum=1) != process_id:
+        if _uint(lane.get("process_id"), f"lane {index} process_id", minimum=1, maximum=UINT32_MAX) != process_id:
             raise EvidenceError(f"lane {index} belongs to another process")
         if type(lane.get("window_id")) is not str or not lane["window_id"] or lane["window_id"] != window_id:
             raise EvidenceError(f"lane {index} names another window")
@@ -383,7 +482,7 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
             if inputs[index][:usable] != expected:
                 raise EvidenceError(f"lane {index} input is not fixture[n + {offset}] * {gain} of lane 0's fixture")
         if fixture_path is not None:
-            data = _read(Path(fixture_path))
+            data = _read_fixture(fixture_path)
             if _digest(data) != manifest["fixture_sha256"]:
                 raise EvidenceError("the fixture file is not the one the manifest names")
             fixture_rate, fixture = _fixture_samples(data)
@@ -426,11 +525,23 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
 
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
-    expected = int(args[1]) if len(args) > 1 else None
+    if not 1 <= len(args) <= 2:
+        print("inconsistent: usage is verify_lane_evidence.py <evidence directory> [heard lane]", file=sys.stderr)
+        return 2
+    expected = None
+    if len(args) == 2:
+        if args[1] not in ("0", "1", "2", "3"):  # checked as text, so no digit count can reach int()
+            print("inconsistent: the requested heard lane must be 0, 1, 2 or 3", file=sys.stderr)
+            return 2
+        expected = int(args[1])
     try:
         check_manifest(Path(args[0]), expected)
-    except (EvidenceError, OSError, KeyError, ValueError, TypeError) as error:
+    except (EvidenceError, ValueError) as error:
         print(f"inconsistent: {error}", file=sys.stderr)
+        return 2
+    except (OSError, KeyError, TypeError):
+        # Never echo a path or a value: these carry them. The role of the failure is all a caller needs.
+        print("inconsistent: an input could not be read or is malformed", file=sys.stderr)
         return 2
     print("consistent (raw file agreement only)")
     return 0
