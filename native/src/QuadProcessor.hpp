@@ -854,6 +854,10 @@ private:
   }
 
   bool arm(std::uint64_t earliestNs, bool windows) {
+    // All production window paths, including the public manual API, need the
+    // same launch-time isolation. Audio-only test captures cannot be complete.
+    if (windows && !qualified_)
+      return refuse("A2 GPU capture requires launch-time qualification input isolation");
     if (!lanesReady_.load(std::memory_order_acquire) || !recorder_.prepared() || !earliestNs ||
         captureMode_.load(std::memory_order_acquire) != CaptureMode::idle)
       return refuse("the capture is not prepared, or one is already armed");

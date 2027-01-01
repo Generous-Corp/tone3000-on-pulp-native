@@ -133,11 +133,18 @@ float peak(const std::vector<float>& a, const std::vector<float>& b) {
   return worst;
 }
 
-std::unique_ptr<Host> makeQuad(bool seedLanes = true) {
+std::unique_ptr<Host> makeQuad(bool seedLanes = true, bool qualification = false) {
   auto host = std::make_unique<Host>(createQuad);
   if (seedLanes) {
     const auto models = laneModels();
     for (std::size_t i = 0; i < lanes; ++i) seed(quadOf(*host).lane(i), models[i], i % 2 == 1);
+  }
+  if (qualification) {
+    t3k::QuadProcessor::Qualification config;
+    // Isolation is active from launch. The worker refuses this absent fixture;
+    // tests exercise the manual capture and window rollback APIs themselves.
+    config.fixture = "absent-manual-capture-fixture.wav";
+    quadOf(*host).configureQualification(std::move(config));
   }
   host->prepare(rate, block, 2, 2);
   return host;
@@ -916,7 +923,7 @@ void checkRollbackWithBusyLane() {
 // wait for the writer, leave no lane holding a recording, and leave the processor able to arm again.
 void checkPartialArmRollbackThroughArm() {
   block = 64;
-  auto host = makeQuad();
+  auto host = makeQuad(true, true);
   auto& quad = quadOf(*host);
   host->release();
   host->prepare(rate, 4096, 2, 2);
@@ -1187,6 +1194,16 @@ void checkQualificationInputIsolation() {
   // label later, even after release: its model/GPU history was not isolated.
   auto ordinary = makeQuad();
   (void)run(*ordinary, 2);
+  auto& unisolated = quadOf(*ordinary);
+  const auto frames = t3k::A2LaneAudioRecorder::maximumCallbacks * 128 + 3;
+  check(unisolated.setCaptureFixture(toneFixture(frames, 0), toneFixture(frames, 1)) && unisolated.prepareCapture(),
+        "manual capture is prepared after live device callbacks");
+  int armedLanes = 0;
+  unisolated.armLaneHook = [&](std::size_t, std::uint64_t) { ++armedLanes; return true; };
+  check(!unisolated.armCapture(1) && !unisolated.captureActive() && has(unisolated.lastRefusal(), "isolation"),
+        "production GPU arm must reject a processor with prior live device history");
+  check(armedLanes == 0, "unisolated production capture must be refused before arming any GPU lane");
+  unisolated.armLaneHook = nullptr;
   ordinary->release();
   bool rejected = false;
   t3k::QuadProcessor::Qualification qualification;

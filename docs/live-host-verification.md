@@ -660,7 +660,8 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   never enters the lane histories or GPU pipeline. During recording, each lane
   receives its own deterministic fixture path (offset and gain per lane, see
   `native/src/A2LaneAudio.hpp`). Qualification is configured before the first
-  prepare and cannot be enabled or disabled later on the same processor.
+  prepare and cannot be enabled or disabled later on the same processor. The
+  manual production GPU-capture API requires the same launch-time isolation.
 - Lane outputs are never mixed. The device hears one lane, the heard lane,
   lane 0 unless `--a2-heard-lane N` says otherwise. The editor is bound to the
   heard lane, so its controls, model picker and Audio Stats describe that lane

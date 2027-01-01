@@ -52,7 +52,7 @@ def _wav_shape(wav: bytes, label: str):
         raise EvidenceError(f"{label}: {error}") from error
 
 
-def _consecutive(data: bytes, key, first, count, label, *, lane=None, heard=None):
+def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, lane=None, heard=None):
     """One row per outer callback: first, first + 1, ... with no repeat, gap or extra, from this one buffer."""
     rows = [json.loads(line) for line in data.decode().splitlines() if line]
     if len(rows) != count:
@@ -65,6 +65,10 @@ def _consecutive(data: bytes, key, first, count, label, *, lane=None, heard=None
             raise EvidenceError(f"{label} row names another lane")
         if heard is not None and _uint(row.get("heard_lane_index"), f"{label} heard_lane_index") != heard:
             raise EvidenceError("a callback entry row names another heard lane")
+        if _uint(row.get("frames"), f"{label} frames", minimum=1) != frames:
+            raise EvidenceError(f"{label} frames differ from the window block size")
+        if rate is not None and _uint(row.get("sample_rate"), f"{label} sample_rate", minimum=1) != rate:
+            raise EvidenceError(f"{label} sample rate differs from the window")
         cycles.append(_uint(row.get("cycle_ns"), f"{label} cycle_ns", minimum=1))
         if heard is not None and _uint(row.get("observed_entry_steady_ns"),
                                        "observed_entry_steady_ns", minimum=1) != cycles[-1]:
@@ -83,6 +87,9 @@ def check_manifest(directory: Path, expected_heard_lane=None):
     rate = _uint(manifest.get("sample_rate"), "sample_rate", minimum=1)
     count = _uint(manifest.get("callback_count"), "callback_count", minimum=1)
     block_size = _uint(manifest.get("block_size"), "block_size", minimum=1)
+    expected_frames = count * block_size
+    if _uint(manifest.get("frames"), "frames", minimum=1) != expected_frames:
+        raise EvidenceError("manifest frames differ from the window frame count")
     first_outer = _uint(manifest.get("first_outer_index"), "first_outer_index")
     if first_outer != 0:
         raise EvidenceError("outer indices are zero-based: first_outer_index must be 0")
@@ -114,6 +121,9 @@ def check_manifest(directory: Path, expected_heard_lane=None):
     for index, lane in enumerate(lanes):
         if not isinstance(lane, dict) or _uint(lane.get("index"), "lane index") != index:
             raise EvidenceError("lanes must be listed in order")
+        if _uint(lane.get("frames"), f"lane {index} frames", minimum=1) != expected_frames or \
+                _uint(lane.get("channels"), f"lane {index} channels", minimum=1) != 2:
+            raise EvidenceError(f"lane {index} shape differs from the window")
         ids.add(_uint(lane.get("processor_id"), f"lane {index} processor_id", minimum=1))
         if _uint(lane.get("process_id"), f"lane {index} process_id", minimum=1) != process_id:
             raise EvidenceError(f"lane {index} belongs to another process")
@@ -143,7 +153,7 @@ def check_manifest(directory: Path, expected_heard_lane=None):
             if _uint(lane.get(f"{direction}_f32le_channels"), "channels") != channels or declared != frames \
                     or len(pcm) != 8 * declared:
                 raise EvidenceError(f"lane {index} {direction} payload shape is wrong")
-            if frames != count * block_size:
+            if frames != expected_frames:
                 raise EvidenceError(f"lane {index} {direction} does not match the window frame count")
             if direction == "output":
                 pinned_pcm[index] = pcm
@@ -151,7 +161,7 @@ def check_manifest(directory: Path, expected_heard_lane=None):
         if _digest(callbacks) != lane["callbacks_sha256"]:
             raise EvidenceError(f"lane {index} callbacks file does not match its digest")
         lane_cycles.append(_consecutive(callbacks, "outer_index", first_outer, count,
-                                        f"lane {index} callbacks", lane=index))
+                                        f"lane {index} callbacks", frames=block_size, rate=rate, lane=index))
     if len(ids) != LANES:
         raise EvidenceError("processor ids must be distinct")
     # The lane whose output is pinned as the window's rendered output is the heard lane, and the files agree.
@@ -166,7 +176,7 @@ def check_manifest(directory: Path, expected_heard_lane=None):
     entry = _read_child(directory, "callback-entry.jsonl")
     if _digest(entry) != manifest["callback_entry_sha256"]:
         raise EvidenceError("the callback entry file does not match its digest")
-    entry_cycles = _consecutive(entry, "index", first_outer, count, "callback entry", heard=heard)
+    entry_cycles = _consecutive(entry, "index", first_outer, count, "callback entry", frames=block_size, heard=heard)
     if first_cycle != entry_cycles[0] or last_cycle != entry_cycles[-1]:
         raise EvidenceError("manifest cycle bounds differ from callback entries")
     for index, cycles in enumerate(lane_cycles):
