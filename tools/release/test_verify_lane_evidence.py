@@ -56,10 +56,10 @@ def build(directory, heard=2, callbacks=None, block=128, rate=48000, process=1, 
                 "first_outer_index": 0, "last_outer_index": callbacks - 1, "callback_entry_file": "callback-entry.jsonl",
                 "callback_entry_sha256": sha(rows.encode()), "lanes": []}
     quanta = callbacks * block * 48000 // (rate * 128)
-    paced = lambda j: j * block * 48000 // (rate * 128)
+    paced = lambda j: 1 + j * block * 48000 // (rate * 128)
     for lane in range(4):
         entry = {"index": lane, "process_id": process, "processor_id": processor_base + lane + 1, "window_id": window, "frames": callbacks * block, "channels": 2,
-                 "single_rig": True, "window_callbacks": callbacks, "window_target": callbacks, "initial_gpu_blocks": 0, "final_gpu_blocks": quanta,
+                 "single_rig": True, "window_callbacks": callbacks, "window_target": callbacks, "initial_gpu_blocks": 1, "final_gpu_blocks": quanta + 1,
                  "path_offset_frames": tool.PATHS[lane][0], "path_gain": tool.PATHS[lane][1], "added_latency_samples": tool.A2_ADDED_LATENCY[rate],
                  "first_outer_index": 0, "last_outer_index": callbacks - 1}
         for direction, pcm in zip(("input", "output"), lane_payloads[lane]):
@@ -109,6 +109,83 @@ class LaneEvidence(unittest.TestCase):
         self.addCleanup(lambda: shutil.rmtree(self.dir, ignore_errors=True))
         build(self.dir)
         self.manifest = json.loads((self.dir / "lane-evidence.json").read_text())
+
+    def test_duplicate_fields_and_blank_records_are_refused(self):
+        for owner, field in ((self.manifest, "callback_entry"), (self.manifest["lanes"][2], "callbacks")):
+            path = self.dir / owner[field + "_file"]
+            original = path.read_bytes()
+            for extra in (b'"frames":4294967296,', b'"frames":128,', b'"frames":NaN,', b'\n', b' \t\n'):
+                with self.subTest(field=field, extra=extra):
+                    data = extra + original if extra.endswith(b'\n') else b'{' + extra + original[1:]
+                    path.write_bytes(data)
+                    owner[field + "_sha256"] = sha(data)
+                    write(self.dir, self.manifest)
+                    with self.assertRaises(tool.EvidenceError):
+                        tool.check_manifest(self.dir)
+            path.write_bytes(original)
+            owner[field + "_sha256"] = sha(original)
+            write(self.dir, self.manifest)
+            tool.check_manifest(self.dir)
+
+    def test_duplicate_manifest_and_nested_fields_are_refused(self):
+        path = self.dir / "lane-evidence.json"
+        original = path.read_bytes()
+        for data in (b'{"sample_rate":0,' + original[1:],
+                     original.replace(b'"processor_id":', b'"processor_id":0,"processor_id":', 1),
+                     b'{"ignored":NaN,' + original[1:]):
+            self.assertNotEqual(data, original)
+            path.write_bytes(data)
+            with self.assertRaises(tool.EvidenceError):
+                tool.check_manifest(self.dir)
+
+    def test_parser_failures_are_private(self):
+        import contextlib
+        import io
+        lane = self.manifest["lanes"][0]
+        for role in ("manifest", "callbacks"):
+            for bad in (b'{"private":"\xff"}', b'{"private":' + b'1' * 10000 + b'}', b'[' * 10000 + b']' * 10000):
+                with self.subTest(role=role, prefix=bad[:12]):
+                    if role == "manifest":
+                        (self.dir / "lane-evidence.json").write_bytes(bad)
+                    else:
+                        path = self.dir / lane["callbacks_file"]
+                        path.write_bytes(bad)
+                        lane["callbacks_sha256"] = sha(bad)
+                        write(self.dir, self.manifest)
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err):
+                        self.assertEqual(tool.main([str(self.dir)]), 2)
+                    self.assertEqual(err.getvalue(), "inconsistent: invalid lane evidence JSON\n")
+
+    def test_unexpected_parser_errors_do_not_escape_cli(self):
+        import contextlib
+        import io
+
+        for exc in (ValueError("private"), RecursionError("private")):
+            err = io.StringIO()
+            with self.subTest(error=type(exc)), mock.patch.object(tool, "check_manifest", side_effect=exc), \
+                    contextlib.redirect_stderr(err):
+                self.assertEqual(tool.main([str(self.dir)]), 2)
+                self.assertEqual(err.getvalue(), "inconsistent: an input could not be read or is malformed\n")
+
+    def test_gpu_counter_endpoints_with_continuous_delivery(self):
+        lane = self.manifest["lanes"][1]
+        path = self.dir / lane["callbacks_file"]
+        rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+        for start in (0, 1, 2**63 - len(rows), 2**63 - len(rows) - 1):
+            for index, row in enumerate(rows):
+                row["before"]["gpu_blocks"] = start + index
+                row["after"]["gpu_blocks"] = start + index + 1
+            data = b''.join(json.dumps(row).encode() + b'\n' for row in rows)
+            path.write_bytes(data)
+            lane.update(initial_gpu_blocks=start, final_gpu_blocks=start + len(rows), callbacks_sha256=sha(data))
+            write(self.dir, self.manifest)
+            with self.subTest(start=start):
+                if start == 0 or start + len(rows) == 2**63:
+                    with self.assertRaisesRegex(tool.EvidenceError, "gpu_blocks"):
+                        tool.check_manifest(self.dir)
+                else:
+                    tool.check_manifest(self.dir)
 
     def test_a_consistent_nonzero_heard_lane_passes_and_pins_that_lane(self):
         manifest = tool.check_manifest(self.dir, expected_heard_lane=2)
@@ -248,7 +325,7 @@ class LaneEvidence(unittest.TestCase):
     def test_lane_window_declarations_match_callback_rows(self):
         for index in range(4):
             for field, wrong in (("window_callbacks", 3), ("window_target", 3),
-                                 ("initial_gpu_blocks", 1), ("final_gpu_blocks", 5)):
+                                 ("initial_gpu_blocks", 2), ("final_gpu_blocks", 5)):
                 for value in (None, True, 1.0, -1, wrong):
                     data = json.loads(json.dumps(self.manifest))
                     data["lanes"][index][field] = value
@@ -383,12 +460,12 @@ class LaneEvidence(unittest.TestCase):
                 path = self.dir / lane["callbacks_file"]
                 rows = [json.loads(line) for line in path.read_text().splitlines()]
                 for j, row in enumerate(rows):
-                    row["before"]["gpu_blocks"] = min(j, total)
-                    row["after"]["gpu_blocks"] = min(j + 1, total) if j < 3 else total
+                    row["before"]["gpu_blocks"] = 1 + min(j, total)
+                    row["after"]["gpu_blocks"] = 1 + (min(j + 1, total) if j < 3 else total)
                 content = "".join(json.dumps(row) + "\n" for row in rows)
                 path.write_text(content)
                 lane["callbacks_sha256"] = sha(content.encode())
-                lane["final_gpu_blocks"] = total
+                lane["final_gpu_blocks"] = 1 + total
                 write(self.dir, data)
                 with self.subTest(lane=index, total=total), self.assertRaises(tool.EvidenceError):
                     tool.check_manifest(self.dir)
@@ -417,7 +494,7 @@ class LaneEvidence(unittest.TestCase):
             rows = [json.loads(line) for line in path.read_text().splitlines()]
             total = rows[-1]["after"]["gpu_blocks"]
             for j, row in enumerate(rows):
-                row["before"]["gpu_blocks"] = 0 if j == 0 else total
+                row["before"]["gpu_blocks"] = lane["initial_gpu_blocks"] if j == 0 else total
                 row["after"]["gpu_blocks"] = total
             content = "".join(json.dumps(row) + "\n" for row in rows)
             path.write_text(content)
@@ -934,7 +1011,7 @@ class LaneEvidence(unittest.TestCase):
             build(self.dir, heard=0)
             self.set_rig_generation(lane, 2 ** 64 - 1)
             self.assertTrue(tool.check_manifest(self.dir, expected_heard_lane=0)["complete"])
-            for value in (2 ** 64, 2 ** 64 + 5, 2 ** 200, -1):
+            for value in (0, 2 ** 64, 2 ** 64 + 5, 2 ** 200, -1):
                 self.set_rig_generation(lane, value)
                 with self.subTest(lane=lane, value=value), self.assertRaisesRegex(tool.EvidenceError, "rig_generation must be a whole number"):
                     tool.check_manifest(self.dir, expected_heard_lane=0)

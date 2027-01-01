@@ -41,7 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/project-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/tools/release"
-          python3 -B -m unittest test_live_a2_replay test_live_a2_quad_replay test_verify_v004_publication
+          python3 -B -m unittest test_live_a2_replay test_live_a2_quad_replay test_verify_v004_publication test_verify_live_host_receipt
       - name: Exercise live host inventory checks with synthetic bundles
         shell: bash
         run: |

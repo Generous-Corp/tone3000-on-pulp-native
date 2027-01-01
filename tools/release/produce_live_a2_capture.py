@@ -486,6 +486,8 @@ def validate_quad(quad: dict | None, root: Path | None, raws: list[dict], audio:
     numer = number(clock.get("mach_timebase_numer"), "mach timebase numerator", 1)
     denom = number(clock.get("mach_timebase_denom"), "mach timebase denominator", 1)
     require(numer <= UINT32_MAX and denom <= UINT32_MAX, "invalid Mach timebase components")
+    require(quad.get("callback_entry_file") == "callback-entry.jsonl",
+            "quad callback entry filename is not canonical")
     entries = quad_jsonl(root, quad.get("callback_entry_file"),
                          quad.get("callback_entry_sha256"), count, buffers)
     require(timestamp(entries[0].get("observed_entry_steady_ns"), "first outer entry", 1) == first and
@@ -552,15 +554,20 @@ def validate_quad(quad: dict | None, root: Path | None, raws: list[dict], audio:
                 type(lane.get("path_gain")) in (int, float) and
                 math.isfinite(lane["path_gain"]) and lane["path_gain"] == gain,
                 "quad lane excitation route differs from fixture path")
-        for role, target in (("input", "input"), ("output", "output")):
+        require(lane.get("callbacks_file") == f"lane-{index}-callbacks.jsonl",
+                "quad lane callback filename is not canonical")
+        for role in ("input", "output"):
+            for kind in ("wav", "f32le"):
+                require(lane.get(f"{role}_{kind}_file") == f"lane-{index}-{role}.{kind}",
+                        "quad lane audio filename is not canonical")
             pcm, payload = quad_file(root, lane.get(f"{role}_f32le_file"),
                                      lane.get(f"{role}_f32le_sha256"), buffers, count * block * 8)
             wav, wave = quad_file(root, lane.get(f"{role}_wav_file"),
                                   lane.get(f"{role}_wav_sha256"), buffers, count * block * 8 + 44)
             require(number(lane.get(f"{role}_f32le_frames"), "quad PCM frames") == count * block and
                     number(lane.get(f"{role}_f32le_channels"), "quad PCM channels") == 2 and
-                    pcm == Path(audio["lanes"][index][f"{target}_path"]) and
-                    lane[f"{role}_f32le_sha256"] == audio["lanes"][index][f"{target}_sha256"],
+                    pcm == Path(audio["lanes"][index][f"{role}_path"]) and
+                    lane[f"{role}_f32le_sha256"] == audio["lanes"][index][f"{role}_sha256"],
                     "quad PCM does not link to capture audio map")
             require(len(wave) >= 44 and len(payload) == count * block * 8,
                     "quad WAV or PCM length differs from window")
@@ -597,8 +604,7 @@ def validate_quad(quad: dict | None, root: Path | None, raws: list[dict], audio:
                     same_typed(line.get("before"), row["before"]) and
                     same_typed(line.get("after"), row["after"]) and
                     number(line.get("frames"), "quad lane frames", 1) == block and
-                    type(line.get("sample_rate")) in (int, float) and
-                    math.isfinite(line["sample_rate"]) and line["sample_rate"] == rate and
+                    type(line.get("sample_rate")) is int and line["sample_rate"] == rate and
                     entry["outer_exit_steady_ns"] >= row["monotonic_end_ns"] and
                     entry["observed_entry_mach_ticks"] <= row["start_mach_ticks"] and
                     entry["outer_exit_mach_ticks"] >= row["end_mach_ticks"],

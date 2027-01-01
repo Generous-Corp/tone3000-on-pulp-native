@@ -933,6 +933,18 @@ allows 2 MiB. Other JSON inputs allow 4 MiB each. PCM has the exact stereo
 window size, with 44 extra bytes for WAV headers. The original fixture allows
 4 MiB and each derived fixture allows 16 MiB.
 
+Use the recorder's exact filenames for four-instance Standalone evidence.
+Keep `callback-entry.jsonl`, `lane-N-callbacks.jsonl` and each lane's
+`lane-N-input` and `lane-N-output` files with both `.wav` and `.f32le` suffixes.
+Use integer sample rates in the lane callback rows. Duplicate JSON keys and
+blank JSONL rows invalidate the evidence. Rig generation and initial GPU
+delivery must be positive. The final GPU count must be below 2^63.
+
+The raw lane checker permits diagnostic files up to 64 MiB each and can
+check a recording with no Mach clock. Neither allowance applies to release
+intake. A diagnostic pass cannot qualify a capture that lacks Mach timing
+or exceeds the tighter per-input limits above.
+
 Four-instance Standalone intake checks steady time and Mach ticks independently.
 Outer callbacks may touch, as may adjacent lanes inside the same callback.
 Intervals must remain ordered and contained on both clocks. Raw diagnostics

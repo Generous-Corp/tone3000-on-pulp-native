@@ -257,6 +257,45 @@ class QuadReplay(unittest.TestCase):
         return replay.verify(self.receipt, self.item, read_json=gate.read_json,
                              read_regular_file=gate.read_regular_file, expected_source_sha=self.source_pin)
 
+    def test_quad_callback_rate_requires_native_integer(self):
+        lane = self.quad['lanes'][2]
+        path = self.root / lane['callbacks_file']
+        rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+        for rate in (48000.0, True, 48000):
+            with self.subTest(rate=rate):
+                rows[17]['sample_rate'] = rate
+                payload = b''.join(raw_bytes(row) + b'\n' for row in rows)
+                path.write_bytes(payload)
+                lane['callbacks_sha256'] = sha(payload)
+                self.repin_quad()
+                if type(rate) is int:
+                    self.check()
+                else:
+                    with self.assertRaisesRegex(ValueError, 'quad lane callback'):
+                        self.check()
+
+    def test_quad_filenames_are_canonical_even_with_matching_bytes(self):
+        lane = self.quad['lanes'][2]
+        audio = self.case[5]
+        for field in ('callback_entry_file', 'callbacks_file', 'input_wav_file', 'output_wav_file',
+                      'input_f32le_file', 'output_f32le_file'):
+            with self.subTest(field=field):
+                owner = self.quad if field == 'callback_entry_file' else lane
+                original = self.root / owner[field]
+                renamed = original.with_name('other-' + original.name)
+                for path in (renamed, original):
+                    (original if path == renamed else renamed).rename(path)
+                    owner[field] = path.name
+                    if field.endswith('_f32le_file'):
+                        audio['lanes'][2][field.split('_')[0] + '_path'] = str(path)
+                        self.manifest['audio_map'] = self.save('audio', audio)
+                    self.repin_quad()
+                    if path == renamed:
+                        with self.assertRaisesRegex(ValueError, 'canonical'):
+                            self.check()
+                    else:
+                        self.check()
+
     def test_clean_full_quad(self):
         self.assertEqual(self.check()['a2_raw_lane_sha256'], self.receipt['a2_raw_lane_sha256'])
 
