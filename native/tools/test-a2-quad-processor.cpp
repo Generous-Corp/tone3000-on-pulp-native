@@ -309,6 +309,13 @@ void checkCapture() {
                result->entries[j].frames == 64;
   }
   check(rising, "observed entry time must increase from callback to callback");
+  {
+    // `finished` is published after the last outer exit stamp, so the final row is whole the moment it is visible.
+    bool exits = true;
+    for (const auto& row : result->entries)
+      exits = exits && row.exitSteadyNs >= row.steadyNs && row.exitSteadyNs != 0 && row.exitMachTicks >= row.machTicks;
+    check(exits && result->entries.back().exitSteadyNs != 0, "every outer callback, including the last, has an exit stamp");
+  }
   check(validity, "host time is recorded as given: 0 and not valid");
   std::set<std::uint32_t> ids;
   std::set<std::vector<float>> inputs, outputs;
@@ -621,6 +628,55 @@ void checkRawRowsAndCompleteness() {
   std::filesystem::remove_all(directory);
 }
 
+// A callback that cannot be processed mid-capture ends it as missed, and every recorded row is whole.
+void checkMissedCallbackPath() {
+  block = 64;
+  auto host = makeQuad();
+  auto& quad = quadOf(*host);
+  host->release();
+  host->prepare(rate, 4096, 2, 2);
+  (void)run(*host, 40);
+  const std::size_t frames = t3k::A2LaneAudioRecorder::maximumCallbacks * 128 + 3;
+  check(quad.setCaptureFixture(toneFixture(frames, 0), toneFixture(frames, 1), std::string(64, 'a')) && quad.prepareCapture() &&
+            quad.armAudioCapture(1),
+        "arm for the missed-callback path");
+  (void)run(*host, 100, 40);
+  // A mono buffer is an invalid shape for the wrapper: the callback is missed.
+  pulp::audio::Buffer<float> source(1, block), destination(1, block);
+  auto view = destination.view();
+  host->process(view, std::as_const(source).view());
+  check(quad.captureFinished(), "an unprocessable callback during recording must end the capture");
+  const auto result = quad.takeCapture();
+  check(result && result->missedCallbacks == 1 && !result->complete, "the missed callback is counted and forces incomplete");
+  if (!result) return;
+  bool whole = result->entries.size() >= 100;
+  for (std::size_t j = 0; j < 100 && j < result->entries.size(); ++j)
+    whole = whole && result->entries[j].exitSteadyNs >= result->entries[j].steadyNs && result->entries[j].exitSteadyNs != 0;
+  check(whole, "every row recorded before the miss has its exit stamp");
+}
+
+// Rows and outer callbacks that disagree in number are flagged, never indexed past the shorter.
+void checkMismatchedCounts() {
+  using Q = t3k::QuadProcessor;
+  for (const std::size_t entries : {std::size_t{0}, std::size_t{1}, std::size_t{100}, std::size_t{511}}) {
+    auto result = syntheticResult();
+    result.entries.resize(entries);
+    Q::evaluate(result);
+    check(!result.complete && !result.windowsAligned, "fewer outer callbacks than rows must be incomplete");
+    bool named = false;
+    for (const auto& reason : result.reasons) named = named || has(reason, "outer callbacks were observed");
+    check(named || entries == 0, "a count mismatch must be named");
+  }
+  auto longer = syntheticResult();
+  longer.entries.resize(600);
+  Q::evaluate(longer);
+  check(!longer.complete, "more outer callbacks than rows must be incomplete");
+  auto rowsShort = syntheticResult();
+  for (auto& lane : rowsShort.lanes) lane.capture->timing->count = 100;
+  Q::evaluate(rowsShort);
+  check(!rowsShort.complete, "fewer rows than callbacks must be incomplete");
+}
+
 void writeFixtureWav(const std::filesystem::path& path, std::size_t frames) {
   const auto left = toneFixture(frames, 0), right = toneFixture(frames, 1);
   std::ofstream file(path, std::ios::binary | std::ios::trunc);
@@ -788,6 +844,8 @@ int main() {
     checkRawRowsAndCompleteness();
     checkWorkerLifetime();
     checkPersistence();
+    checkMissedCallbackPath();
+    checkMismatchedCounts();
     checkFixtureLoader();
   } catch (const std::exception& error) {
     std::cerr << "FAIL: " << error.what() << '\n';

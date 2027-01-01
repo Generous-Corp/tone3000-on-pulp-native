@@ -234,11 +234,13 @@ public:
       QuadProcessor* owner;
       std::size_t index;
       bool on;
+      bool finish = false;  // Publish `finished` only from here, after the last stores to this callback's row.
       ~ExitStamp() {
         if (on && index < owner->entries_.size()) {
           owner->entries_[index].exitSteadyNs = nowNs();
           owner->entries_[index].exitMachTicks = machTicks();
         }
+        if (finish) owner->captureMode_.store(CaptureMode::finished, std::memory_order_release);
       }
     } exitStamp{this, captureCallback_, capturing};
     if (capturing) {
@@ -248,7 +250,7 @@ public:
                                       context.has_transport(pulp::format::TransportField::HostTime)};
       if (!recorder_.inputViews(captureCallback_, inputs)) {
         missedCallbacks_.fetch_add(1, std::memory_order_relaxed);
-        captureMode_.store(CaptureMode::finished, std::memory_order_release);
+        exitStamp.finish = true;
         return;
       }
     }
@@ -259,7 +261,7 @@ public:
         missedCallbacks_.fetch_add(1, std::memory_order_relaxed);
         StandaloneLanes::Inputs none{};
         (void)recorder_.write(captureCallback_, inputs, none);
-        advanceCapture();
+        exitStamp.finish = advanceCapture();
       }
       return;
     }
@@ -267,7 +269,7 @@ public:
     for (std::size_t i = 0; i < laneCount; ++i) outputs[i] = lanes_host_.output(i);
     if (capturing) {
       (void)recorder_.write(captureCallback_, inputs, outputs);
-      advanceCapture();
+      exitStamp.finish = advanceCapture();
     }
     const auto& heard = outputs[heardLane_];
     if (heard.num_channels() == 2 && heard.num_samples() == output.num_samples())
@@ -478,6 +480,13 @@ public:
       if (window.count != result.callbacks || window.count == 0) {
         no(name + "window holds " + std::to_string(window.count) + " callbacks, not " +
            std::to_string(result.callbacks));
+        result.windowsAligned = false;
+        continue;
+      }
+      if (result.entries.size() != window.count) {
+        // Never index the entries by the window's rows unless the two agree.
+        no(name + "window has " + std::to_string(window.count) + " rows but " + std::to_string(result.entries.size()) +
+           " outer callbacks were observed");
         result.windowsAligned = false;
         continue;
       }
@@ -747,10 +756,8 @@ private:
     captureMode_.store(CaptureMode::finished, std::memory_order_release);
   }
 
-  void advanceCapture() noexcept {
-    if (++captureCallback_ >= recorder_.status().capacityCallbacks)
-      captureMode_.store(CaptureMode::finished, std::memory_order_release);
-  }
+  // True when that was the last callback. The caller publishes `finished` after its final stores.
+  bool advanceCapture() noexcept { return ++captureCallback_ >= recorder_.status().capacityCallbacks; }
 
   static void copyPlanar(const pulp::audio::BufferView<const float>& view, std::vector<float>& destination) {
     destination.clear();
