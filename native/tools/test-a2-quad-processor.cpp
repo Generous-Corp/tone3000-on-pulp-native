@@ -300,6 +300,7 @@ void checkCapture() {
             result->sampleRate == rate && !result->windowsAligned && !result->complete && !result->reasons.empty(),
         "audio-only capture is valid audio but never a complete capture, and says why");
   if (!result) return;
+  check(result->heardLane == 0, "the default heard lane is recorded");
   check(result->processId == t3k::currentProcessId() && result->lanes.size() == lanes && result->entries.size() == 512,
         "capture carries the process, four lanes and one entry row per callback");
   bool rising = true, validity = true;
@@ -560,6 +561,34 @@ void checkRawRowsAndCompleteness() {
             stem + ": processor id and callbacks digest are in the manifest");
     }
   }
+  {
+    // A nonzero heard lane is recorded, and that lane's output is the pinned rendered output.
+    auto heard = syntheticResult();
+    heard.heardLane = 2;
+    const auto heardDirectory = std::filesystem::path("quad-heard2-evidence");  // Kept: the Python checker reads it.
+    std::filesystem::remove_all(heardDirectory);
+    check(Q::writeEvidence(heard, heardDirectory).has_value(), "evidence for a nonzero heard lane must be written");
+    const auto json = readAll(heardDirectory / "lane-evidence.json");
+    const auto key = [&](const std::string& name) {
+      const auto at = json.find("\"" + name + "\": \"");
+      return at == std::string::npos ? std::string() : json.substr(at + name.size() + 5, 64);
+    };
+    const auto laneOutput = [&](int lane) {
+      const auto at = json.find("\"index\": " + std::to_string(lane) + ", \"processor_id\"");
+      const auto from = json.find("\"output_f32le_sha256\": \"", at);
+      return json.substr(from + 24, 64);
+    };
+    check(has(json, "\"heard_lane\": 2,") && has(json, "\"heard_lane_fixed_for_window\": true") &&
+              has(json, "\"heard_output_f32le_file\": \"lane-2-output.f32le\""),
+          "the manifest names the heard lane and its output payload");
+    check(key("heard_output_f32le_sha256") == laneOutput(2) && key("heard_output_f32le_sha256") != laneOutput(0),
+          "the pinned rendered output is the heard lane's output, not lane 0's");
+    check(has(readAll(heardDirectory / "callback-entry.jsonl"), "\"heard_lane\":2,"), "every entry row records the heard lane");
+    auto outOfRange = syntheticResult();
+    outOfRange.heardLane = 9;
+    check(!Q::writeEvidence(outOfRange, "quad-heard-bad").has_value(), "a heard lane outside the four is refused");
+    std::filesystem::remove_all("quad-heard-bad");
+  }
   struct Plant {
     const char* name;
     void (*apply)(Q::CaptureResult&);
@@ -735,6 +764,29 @@ void checkMismatchedCounts() {
   for (auto& lane : rowsShort.lanes) lane.capture->timing->count = 100;
   Q::evaluate(rowsShort);
   check(!rowsShort.complete, "fewer rows than callbacks must be incomplete");
+}
+
+// A real capture on a processor whose heard lane is 2 records it, and its evidence pins lane 2's output.
+void checkHeardLaneCapture() {
+  block = 64;
+  Host host(createQuadHeardTwo);
+  auto& quad = quadOf(host);
+  host.release();
+  host.prepare(rate, 4096, 2, 2);
+  (void)run(host, 40);
+  const std::size_t frames = t3k::A2LaneAudioRecorder::maximumCallbacks * 128 + 3;
+  check(quad.heardLane() == 2 && quad.setCaptureFixture(toneFixture(frames, 0), toneFixture(frames, 1), std::string(64, 'a')) &&
+            quad.prepareCapture() && quad.armAudioCapture(1),
+        "arm a capture on a processor whose heard lane is 2");
+  (void)run(host, 512, 40);
+  auto result = quad.takeCapture();
+  check(result && result->heardLane == 2, "a real capture records the lane actually copied to the device");
+  if (!result) return;
+  const auto directory = std::filesystem::path("quad-heard2-real");
+  std::filesystem::remove_all(directory);
+  check(t3k::QuadProcessor::writeEvidence(*result, directory).has_value(), "evidence written for the heard-lane capture");
+  check(has(readAll(directory / "lane-evidence.json"), "\"heard_lane\": 2,"), "the real manifest names lane 2");
+  block = 128;
 }
 
 void writeFixtureWav(const std::filesystem::path& path, std::size_t frames) {
@@ -915,6 +967,7 @@ int main() {
     section("fixture-loader", checkFixtureLoader);
     section("missed-callback-path", checkMissedCallbackPath);
     section("mismatched-counts", checkMismatchedCounts);
+    section("heard-lane-capture", checkHeardLaneCapture);
   } catch (const std::exception& error) {
     std::cerr << "FAIL: " << error.what() << '\n';
     return 1;

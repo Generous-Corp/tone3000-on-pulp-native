@@ -378,6 +378,7 @@ public:
     std::size_t callbacks = 0;
     std::uint32_t machNumer = 0, machDenom = 0;  // mach_timebase_info, 0 when not on macOS.
     bool framesVaried = false, recorderComplete = false;
+    std::size_t heardLane = 0;          // The lane copied to the device. Constant for the window.
     std::uint32_t missedCallbacks = 0;  // Callbacks that could not be processed while recording.
     // complete is evaluate()'s verdict: recorder valid, every callback present, every lane's own
     // window exactly the recorded callbacks, and no fallback, protected CPU delivery, dropout or
@@ -406,6 +407,7 @@ public:
     result.recorderValid = status.valid;
     result.recorderComplete = status.complete;
     result.framesVaried = framesVaried_.load(std::memory_order_acquire);
+    result.heardLane = heardLane_;
     result.missedCallbacks = missedCallbacks_.load(std::memory_order_acquire);
     result.entries.assign(entries_.begin(),
                           entries_.begin() + static_cast<std::ptrdiff_t>(std::min(entries_.size(), status.callbacks)));
@@ -612,13 +614,16 @@ public:
       const auto& row = result.entries[j];
       entry << "{\"index\":" << j << ",\"observed_entry_steady_ns\":" << row.steadyNs
             << ",\"observed_entry_mach_ticks\":" << row.machTicks << ",\"outer_exit_steady_ns\":" << row.exitSteadyNs
-            << ",\"outer_exit_mach_ticks\":" << row.exitMachTicks << ",\"cycle_ns\":" << row.steadyNs
+            << ",\"outer_exit_mach_ticks\":" << row.exitMachTicks << ",\"cycle_ns\":" << row.steadyNs << ",\"heard_lane\":" << result.heardLane
             << ",\"schedule_valid\":false,\"frames\":" << row.frames
             << ",\"host_time_ns\":" << row.hostTimeNs << ",\"host_time_valid\":" << flag(row.hostTimeValid) << "}\n";
     }
     const auto entryPath = directory / "callback-entry.jsonl";
     if (!writeText(entryPath, entry.str())) return std::nullopt;
 
+    if (result.heardLane >= result.lanes.size()) return std::nullopt;
+    const auto heardBytes = f32leBytes(result.lanes[result.heardLane].output);
+    const auto heardSha = pulp::runtime::sha256_hex(reinterpret_cast<const std::uint8_t*>(heardBytes.data()), heardBytes.size());
     std::ostringstream json;
     json << "{\n  \"schema\": \"tone3000.standalone-lane-evidence.v1\",\n"
          << "  \"marker\": \"" << quadLanesMarker << "\",\n"
@@ -629,6 +634,10 @@ public:
          << "  \"fixture_frames\": " << result.fixtureFrames << ",\n"
          << "  \"callback_count\": " << result.callbacks << ",\n"
          << "  \"window_id\": \"" << windowId << "\",\n"
+         << "  \"heard_lane\": " << result.heardLane << ",\n"
+         << "  \"heard_lane_fixed_for_window\": true,\n"
+         << "  \"heard_output_f32le_file\": \"lane-" << result.heardLane << "-output.f32le\",\n"
+         << "  \"heard_output_f32le_sha256\": \"" << heardSha << "\",\n"
          << "  \"first_outer_index\": 0,\n  \"last_outer_index\": " << (result.callbacks ? result.callbacks - 1 : 0) << ",\n"
          << "  \"first_cycle_ns\": " << (result.entries.empty() ? 0 : result.entries.front().steadyNs) << ",\n"
          << "  \"last_cycle_ns\": " << (result.entries.empty() ? 0 : result.entries.back().steadyNs) << ",\n"
@@ -858,10 +867,10 @@ private:
   }
 
   // The bare payload: interleaved little-endian float32, exactly the bytes of the WAV's data chunk.
-  static bool writeF32le(const std::filesystem::path& path, const std::vector<float>& planar) {
-    if (planar.empty() || planar.size() % 2) return false;
-    const auto frames = planar.size() / 2;
+  static std::string f32leBytes(const std::vector<float>& planar) {
     std::string bytes;
+    if (planar.empty() || planar.size() % 2) return bytes;
+    const auto frames = planar.size() / 2;
     bytes.reserve(planar.size() * sizeof(float));
     for (std::size_t frame = 0; frame < frames; ++frame)
       for (std::size_t channel = 0; channel < 2; ++channel) {
@@ -870,7 +879,11 @@ private:
         std::memcpy(&bits, &value, sizeof bits);
         for (int shift = 0; shift < 32; shift += 8) bytes.push_back(static_cast<char>(bits >> shift));
       }
-    return writeText(path, bytes);
+    return bytes;
+  }
+  static bool writeF32le(const std::filesystem::path& path, const std::vector<float>& planar) {
+    const auto bytes = f32leBytes(planar);
+    return !bytes.empty() && writeText(path, bytes);
   }
 
   static bool writeWav(const std::filesystem::path& path, const std::vector<float>& planar, std::uint32_t rate) {
@@ -964,7 +977,8 @@ private:
     say(std::string(result->complete ? "complete" : "INCOMPLETE") + ", evidence at " + path->string());
   }
 
-  std::size_t heardLane_ = 0;
+  // Fixed for the object's life: the lane copied to the device never changes during a window.
+  const std::size_t heardLane_ = 0;
   std::array<std::unique_ptr<Lane>, laneCount> lanes_;
   std::array<std::unique_ptr<pulp::state::StateStore>, laneCount> stores_;
   std::array<std::uint32_t, laneCount> processorIds_{};

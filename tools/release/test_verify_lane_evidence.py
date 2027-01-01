@@ -1,0 +1,114 @@
+import hashlib
+import json
+import shutil
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+import verify_lane_evidence as tool
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def wav_of(pcm):
+    return (b"RIFF" + struct.pack("<I", 36 + len(pcm)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 3, 2, 48000, 384000, 8, 32)
+            + b"data" + struct.pack("<I", len(pcm)) + pcm)
+
+
+def build(directory, heard=2, callbacks=4):
+    directory.mkdir(parents=True, exist_ok=True)
+    window = "w-1-48000-1-4"
+    rows = "".join(json.dumps({"index": j, "heard_lane": heard}) + "\n" for j in range(callbacks))
+    (directory / "callback-entry.jsonl").write_text(rows)
+    manifest = {"schema": tool.SCHEMA, "window_id": window, "heard_lane": heard, "heard_lane_fixed_for_window": True,
+                "callback_count": callbacks, "callback_entry_file": "callback-entry.jsonl",
+                "callback_entry_sha256": sha(rows.encode()), "lanes": []}
+    for lane in range(4):
+        entry = {"index": lane, "processor_id": lane + 1, "window_id": window}
+        for direction in ("input", "output"):
+            pcm = struct.pack("<8f", *[lane + 0.1 * n + (0.5 if direction == "output" else 0) for n in range(8)])
+            (directory / f"lane-{lane}-{direction}.f32le").write_bytes(pcm)
+            (directory / f"lane-{lane}-{direction}.wav").write_bytes(wav_of(pcm))
+            entry.update({f"{direction}_wav_file": f"lane-{lane}-{direction}.wav", f"{direction}_wav_sha256": sha(wav_of(pcm)),
+                          f"{direction}_f32le_file": f"lane-{lane}-{direction}.f32le", f"{direction}_f32le_sha256": sha(pcm),
+                          f"{direction}_f32le_frames": 4, f"{direction}_f32le_channels": 2})
+        text = f"{{\"lane\":{lane}}}\n"
+        (directory / f"lane-{lane}-callbacks.jsonl").write_text(text)
+        entry.update({"callbacks_file": f"lane-{lane}-callbacks.jsonl", "callbacks_sha256": sha(text.encode())})
+        manifest["lanes"].append(entry)
+    point(manifest, heard)
+    write(directory, manifest)
+
+
+def point(manifest, heard):
+    lane = manifest["lanes"][heard]
+    manifest["heard_output_f32le_file"] = lane["output_f32le_file"]
+    manifest["heard_output_f32le_sha256"] = lane["output_f32le_sha256"]
+
+
+def write(directory, manifest):
+    (directory / "lane-evidence.json").write_text(json.dumps(manifest))
+
+
+class LaneEvidence(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(dir=Path(__file__).parent))
+        self.addCleanup(lambda: shutil.rmtree(self.dir, ignore_errors=True))
+        build(self.dir)
+        self.manifest = json.loads((self.dir / "lane-evidence.json").read_text())
+
+    def test_a_consistent_nonzero_heard_lane_passes_and_pins_that_lane(self):
+        manifest = tool.check_manifest(self.dir, expected_heard_lane=2)
+        self.assertEqual(manifest["heard_output_f32le_sha256"], manifest["lanes"][2]["output_f32le_sha256"])
+        self.assertNotEqual(manifest["heard_output_f32le_sha256"], manifest["lanes"][0]["output_f32le_sha256"])
+
+    def test_pointing_at_another_lane_is_refused_even_after_repinning_the_manifest(self):
+        data = dict(self.manifest, heard_lane=0)
+        write(self.dir, data)  # heard_lane changed, the pin left on lane 2
+        with self.assertRaisesRegex(tool.EvidenceError, "rendered output"):
+            tool.check_manifest(self.dir)
+        point(data, 0)  # repinned to lane 0's output: the entry rows still say lane 2
+        write(self.dir, data)
+        with self.assertRaisesRegex(tool.EvidenceError, "another heard lane"):
+            tool.check_manifest(self.dir)
+        data = dict(self.manifest)
+        point(data, 0)  # only the mix digest moved
+        write(self.dir, data)
+        with self.assertRaises(tool.EvidenceError):
+            tool.check_manifest(self.dir)
+
+    def test_a_fully_repinned_manifest_and_entry_file_is_caught_by_the_requested_lane(self):
+        build(self.dir, heard=0)  # wholly consistent, about lane 0
+        tool.check_manifest(self.dir)
+        with self.assertRaisesRegex(tool.EvidenceError, "requested 2"):
+            tool.check_manifest(self.dir, expected_heard_lane=2)
+
+    def test_tampered_payload_wav_or_digest_is_refused(self):
+        (self.dir / "lane-1-output.f32le").write_bytes(b"\0" * 32)
+        with self.assertRaises(tool.EvidenceError):
+            tool.check_manifest(self.dir)
+        build(self.dir)
+        pcm = (self.dir / "lane-3-input.f32le").read_bytes()
+        (self.dir / "lane-3-input.wav").write_bytes(wav_of(pcm[::-1]))
+        with self.assertRaises(tool.EvidenceError):
+            tool.check_manifest(self.dir)
+
+    def test_bad_heard_lane_values_and_reused_processor_ids_are_refused(self):
+        for value in (4, -1, True, 2.0, "2"):
+            data = dict(self.manifest, heard_lane=value)
+            write(self.dir, data)
+            with self.subTest(value=repr(value)):
+                with self.assertRaises(tool.EvidenceError):
+                    tool.check_manifest(self.dir)
+        data = json.loads(json.dumps(self.manifest))
+        data["lanes"][3]["processor_id"] = data["lanes"][2]["processor_id"]
+        write(self.dir, data)
+        with self.assertRaises(tool.EvidenceError):
+            tool.check_manifest(self.dir)
+
+
+if __name__ == "__main__":
+    unittest.main()

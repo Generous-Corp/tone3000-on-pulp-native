@@ -729,7 +729,11 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   window, named by `window_id` (string, `w-<process_id>-<sample_rate>-<first cycle_ns>-<last cycle_ns>`).
   Top level: `process_id` (uint), `sample_rate` (uint), `block_size` (uint),
   `fixture_sha256` (string), `fixture_frames` (uint), `callback_count` (uint),
-  `window_id` (string), `first_outer_index` (uint, 0), `last_outer_index` (uint,
+  `window_id` (string), `heard_lane` (uint 0-3: the lane the device copy used, fixed for the
+  whole window because it is set at construction), `heard_lane_fixed_for_window` (bool true),
+  `heard_output_f32le_file` and `heard_output_f32le_sha256` (strings: the heard lane's output
+  payload, equal to that lane's `output_f32le_*`; this is the window's rendered output a
+  producer compares with `mix_sha256`/`rendered_output_sha256`), `first_outer_index` (uint, 0), `last_outer_index` (uint,
   `callback_count - 1`), `first_cycle_ns`/`last_cycle_ns` (uint), `complete` (bool),
   `recorder_valid` (bool), `windows_aligned` (bool), `incomplete_reasons` (array of
   string), `callback_entry_file` (string) and `callback_entry_sha256` (string, of
@@ -741,7 +745,13 @@ TONE3000 --a2-lanes 4 --model <a2.nam> --a2-tier lite --a2-gpu on
   `callbacks_file`/`callbacks_sha256` (`lane-N-callbacks.jsonl`, whose rows carry `lane` and
   `outer_index`). The `.f32le` file is the bare interleaved little-endian float32 payload, with no
   header, and is byte-for-byte the data chunk of the same-named `.wav`. The digests are of file
-  bytes. `fixture_sha256` is the digest of the fixture file the app loaded.
+  bytes. `fixture_sha256` is the digest of the fixture file the app loaded. Every row of
+  `callback-entry.jsonl` also carries `heard_lane`.
+  `tools/release/verify_lane_evidence.py <evidence dir> [expected heard lane]` (or
+  `check_manifest(dir, expected_heard_lane)`) re-hashes every file, checks each payload equals
+  its WAV's data chunk, and that the heard lane agrees in the manifest, the pinned output and
+  every entry row. Passing the lane the producer asked for is what defeats a manifest and entry
+  file repinned consistently to another lane. It checks raw agreement only.
 - **Loading the fixture.** The file is read once into one byte buffer whose size
   was checked, that buffer is hashed, and the same buffer is decoded (stereo PCM
   16/24/32 or float32, at the device rate). A wrong pin, another rate, a
