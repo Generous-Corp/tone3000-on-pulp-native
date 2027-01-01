@@ -971,7 +971,9 @@ void nam::wavenet::WaveNet::process(NAM_SAMPLE** input, NAM_SAMPLE** output, con
     NAM_SAMPLE* NAM_RESTRICT dst = output[0];
     for (int s = 0; s < num_frames; s++)
     {
-      dst[s] = scale * src[s];
+      // Scale in single precision, then widen to NAM_SAMPLE.
+      const float scaled = scale * src[s];
+      dst[s] = scaled;
     }
   }
   else
@@ -981,7 +983,8 @@ void nam::wavenet::WaveNet::process(NAM_SAMPLE** input, NAM_SAMPLE** output, con
     {
       for (int s = 0; s < num_frames; s++)
       {
-        output[ch][s] = this->_head_scale * final_head_outputs(ch, s);
+        const float scaled = this->_head_scale * final_head_outputs(ch, s);
+        output[ch][s] = scaled;
       }
     }
   }
