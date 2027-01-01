@@ -628,7 +628,18 @@ void Processor::runA2CaptureExport() noexcept {
       return started + std::chrono::minutes(5);
     };
     for (;;) {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+      if (const auto mode = testCaptureWorkerLoopPauseMode_.load(std::memory_order_acquire);
+          mode == 1 || (mode == 2 && armed)) {
+        testCaptureWorkerLoopReached_.store(true, std::memory_order_release);
+        for (int i = 0; i < 2000 && testCaptureWorkerLoopPauseMode_.load(std::memory_order_acquire) != 0; ++i)
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+#endif
       const auto deadline = armDeadline();
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+      testCaptureWorkerDeadlineSeenTicks_.store(deadline.time_since_epoch().count(), std::memory_order_release);
+#endif
       if (auto* pending = captureExportPending_.exchange(nullptr, std::memory_order_acq_rel))
         captured.reset(pending);
       if (captureExportStop_.load(std::memory_order_acquire) || captured) break;
@@ -663,6 +674,9 @@ void Processor::runA2CaptureExport() noexcept {
             grace = deadline + std::chrono::milliseconds(overrideMs);
 #endif
           do {
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+            testCaptureGraceTakeCount_.fetch_add(1, std::memory_order_release);
+#endif
             captured = takeA2CaptureImpl(true, grace, ownedTicket, A2CaptureTake::Deadline);
             if (captured) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -1226,6 +1240,9 @@ std::unique_ptr<Processor::A2Capture> Processor::takeA2CaptureImpl(
   if (disposition == A2CaptureTake::Worker && expiredForTake()) {
 #else
   if (disposition == A2CaptureTake::Worker && std::chrono::steady_clock::now() >= deadline) {
+#endif
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+    testCapturePostAcquireDeadlineCount_.fetch_add(1, std::memory_order_release);
 #endif
     disposition = A2CaptureTake::Deadline;
     includePartial = true;

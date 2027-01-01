@@ -1289,6 +1289,10 @@ private:
   std::atomic<std::chrono::steady_clock::duration::rep> testCaptureTakeNowTicks_{0},
       testCaptureTakeDeadlineTicks_{0};
   std::atomic<bool> testCaptureTakeClockUsed_{false};
+  std::atomic<int> testCaptureWorkerLoopPauseMode_{0}; // 1 before any snapshot, 2 once armed.
+  std::atomic<bool> testCaptureWorkerLoopReached_{false};
+  std::atomic<std::chrono::steady_clock::duration::rep> testCaptureWorkerDeadlineSeenTicks_{0};
+  std::atomic<int> testCapturePostAcquireDeadlineCount_{0}, testCaptureGraceTakeCount_{0};
 #endif
   std::uint64_t captureGeneration_ = 0;
   double rigRate_ = 48000.0;
