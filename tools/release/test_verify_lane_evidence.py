@@ -40,7 +40,7 @@ def build(directory, heard=2, callbacks=4):
             entry.update({f"{direction}_wav_file": f"lane-{lane}-{direction}.wav", f"{direction}_wav_sha256": sha(wav_of(pcm)),
                           f"{direction}_f32le_file": f"lane-{lane}-{direction}.f32le", f"{direction}_f32le_sha256": sha(pcm),
                           f"{direction}_f32le_frames": 4, f"{direction}_f32le_channels": 2})
-        text = "".join(json.dumps({"lane": lane, "outer_index": j, "cycle_ns": j + 1, "frames": 1, "sample_rate": 48000,
+        text = "".join(json.dumps({"lane": lane, "outer_index": j, "cycle_ns": j + 1, "frames": 1, "sample_rate": 48000, "rig_generation": 7,
                                     "before": {"gpu_blocks": j}, "after": {"gpu_blocks": j + 1}}) + "\n" for j in range(callbacks))
         (directory / f"lane-{lane}-callbacks.jsonl").write_text(text)
         entry.update({"callbacks_file": f"lane-{lane}-callbacks.jsonl", "callbacks_sha256": sha(text.encode())})
@@ -244,6 +244,29 @@ class LaneEvidence(unittest.TestCase):
             write(self.dir, data)
             with self.subTest(complete=value), self.assertRaises(tool.EvidenceError):
                 tool.check_manifest(self.dir)
+
+    def test_single_rig_matches_all_callback_generations(self):
+        for index in range(4):
+            for value in (8, None, True, 1.0, -1):
+                for complete in (False, True):
+                    build(self.dir)
+                    data = json.loads((self.dir / "lane-evidence.json").read_text())
+                    data["complete"] = complete
+                    lane = data["lanes"][index]
+                    path = self.dir / lane["callbacks_file"]
+                    rows = [json.loads(line) for line in path.read_text().splitlines()]
+                    rows[1]["rig_generation"] = value
+                    content = "".join(json.dumps(row) + "\n" for row in rows)
+                    path.write_text(content)
+                    lane["callbacks_sha256"] = sha(content.encode())
+                    write(self.dir, data)
+                    with self.subTest(lane=index, value=value, complete=complete), self.assertRaises(tool.EvidenceError):
+                        tool.check_manifest(self.dir)
+                    if value == 8:
+                        data["complete"] = False
+                        lane["single_rig"] = False
+                        write(self.dir, data)
+                        tool.check_manifest(self.dir)
 
     def test_complete_requires_a_single_rig_in_every_lane(self):
         for index in range(4):

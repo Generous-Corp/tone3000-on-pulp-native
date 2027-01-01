@@ -52,12 +52,13 @@ def _wav_shape(wav: bytes, label: str):
         raise EvidenceError(f"{label}: {error}") from error
 
 
-def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, lane=None, heard=None, gpu_bounds=None):
+def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, lane=None, heard=None, gpu_bounds=None, single_rig=None):
     """One row per outer callback: first, first + 1, ... with no repeat, gap or extra, from this one buffer."""
     rows = [json.loads(line) for line in data.decode().splitlines() if line]
     if len(rows) != count:
         raise EvidenceError(f"{label} rows are missing or extra")
     cycles = []
+    generations = set()
     for offset, row in enumerate(rows):
         if not isinstance(row, dict) or _uint(row.get(key), f"{label} {key}") != first + offset:
             raise EvidenceError(f"{label} outer indices must run {first}..{first + count - 1} once each, in order")
@@ -69,10 +70,14 @@ def _consecutive(data: bytes, key, first, count, label, *, frames, rate=None, la
             raise EvidenceError(f"{label} frames differ from the window block size")
         if rate is not None and _uint(row.get("sample_rate"), f"{label} sample_rate", minimum=1) != rate:
             raise EvidenceError(f"{label} sample rate differs from the window")
+        if single_rig is not None:
+            generations.add(_uint(row.get("rig_generation"), f"{label} rig_generation"))
         cycles.append(_uint(row.get("cycle_ns"), f"{label} cycle_ns", minimum=1))
         if heard is not None and _uint(row.get("observed_entry_steady_ns"),
                                        "observed_entry_steady_ns", minimum=1) != cycles[-1]:
             raise EvidenceError("callback cycle differs from its observed entry timestamp")
+    if single_rig and len(generations) != 1:
+        raise EvidenceError(f"{label} declares a single rig but callback generations differ")
     if gpu_bounds is not None:
         for row, edge, expected in ((rows[0], "before", gpu_bounds[0]), (rows[-1], "after", gpu_bounds[1])):
             delivery = row.get(edge)
@@ -190,7 +195,8 @@ def check_manifest(directory: Path, expected_heard_lane=None):
         if _digest(callbacks) != lane["callbacks_sha256"]:
             raise EvidenceError(f"lane {index} callbacks file does not match its digest")
         lane_cycles.append(_consecutive(callbacks, "outer_index", first_outer, count,
-                                        f"lane {index} callbacks", frames=block_size, rate=rate, lane=index, gpu_bounds=gpu_bounds))
+                                        f"lane {index} callbacks", frames=block_size, rate=rate, lane=index, gpu_bounds=gpu_bounds,
+                                        single_rig=lane["single_rig"]))
     if len(targets) != 1:
         raise EvidenceError("lane window targets differ")
     if manifest["complete"] and next(iter(targets)) != count:

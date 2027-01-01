@@ -668,11 +668,13 @@ void checkRawRowsAndCompleteness() {
        "\"gpu_blocks\":5", "GPU counter went backwards"},
       {"lane end ticks after the outer exit", [](Q::CaptureResult& r) { r.lanes[1].capture->timing->blocks[100].endTicks = r.entries[100].exitMachTicks + 1; },
        "\"outer_index\":100", "own valid start and end"},
+#if defined(__APPLE__)
       {"no timebase", [](Q::CaptureResult& r) { r.machDenom = 0; }, "\"outer_index\":0", "mach timebase"},
       {"all tick fields absent", [](Q::CaptureResult& r) {
          for (auto& e : r.entries) e.machTicks = e.exitMachTicks = 0;
          for (auto& lane : r.lanes) for (auto& row : lane.capture->timing->blocks) row.startTicks = row.endTicks = 0; },
        "\"outer_index\":0", "own valid start and end"},
+#endif
       {"overlapping outer cycles", [](Q::CaptureResult& r) { r.entries[100].exitSteadyNs = r.entries[101].steadyNs + 1; },
        "\"outer_index\":100", "before the previous one ended"},
       {"serial lanes overlap", [](Q::CaptureResult& r) {
@@ -724,6 +726,19 @@ void checkRawRowsAndCompleteness() {
     check(has(readAll(directory / "callback-entry.jsonl"), "\"host_time_ns\":12,\"host_time_valid\":false"),
           "the host time validity flag is recorded with it");
   }
+#if !defined(__APPLE__)
+  // Other platforms have no Mach clock. Its absence must not invalidate the
+  // steady-clock evidence or require fields their producer cannot emit.
+  {
+    auto result = syntheticResult();
+    result.machNumer = result.machDenom = 0;
+    for (auto& entry : result.entries) entry.machTicks = entry.exitMachTicks = 0;
+    for (auto& lane : result.lanes)
+      for (auto& row : lane.capture->timing->blocks) row.startTicks = row.endTicks = 0;
+    Q::evaluate(result);
+    check(result.complete && result.reasons.empty(), "non-Apple capture needs no Mach readings");
+  }
+#endif
   // A missing lane window or lane.
   {
     auto result = syntheticResult();
