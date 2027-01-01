@@ -49,6 +49,17 @@ QUAD_LANES_MARKER = b"tone3000.standalone-quad-lanes.v1"
 QUAD_LANES_START = "Start the app with --a2-lanes 4. Use its own settings to stop and restart audio."
 
 
+def has_quad_lanes_marker(module_bytes):
+    """True only for exactly one complete NUL-delimited C string equal to the marker.
+
+    A substring test would accept near matches such as a later version ("...v10"), a suffixed
+    or prefixed string ("...v1-disabled", "no-..."), so the marker must be a whole literal and
+    must not appear anywhere else in the module.
+    """
+    literal = b"\0" + QUAD_LANES_MARKER + b"\0"
+    return module_bytes.count(QUAD_LANES_MARKER) == 1 and module_bytes.count(literal) == 1
+
+
 def receipt_field_sets(fmt, on_cpu, a2_tier):
     """Return the verifier's required and allowed top-level receipt fields."""
     if a2_tier is not None:
@@ -198,7 +209,7 @@ def check_inputs(args):
             "expected a regular executable")
     module_bytes = gate.read_regular_file(module, entry)
     module_sha = hashlib.sha256(module_bytes).hexdigest()
-    standalone_lanes = fmt == "Standalone" and QUAD_LANES_MARKER in module_bytes
+    standalone_lanes = fmt == "Standalone" and has_quad_lanes_marker(module_bytes)
     installer.check_bundle_identity(bundle, fmt, release_version=approved.version)
     record = gate.read_json(bundle / "Contents/Resources/pulp-build-info.json")
     installer.check_build_info(record, fmt, approved, approved.sdk_archive_sha256,

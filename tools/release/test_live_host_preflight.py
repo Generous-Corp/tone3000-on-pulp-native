@@ -323,7 +323,12 @@ class LiveHostPreflight(unittest.TestCase):
         self.prepare_v005()
         marker = preflight.QUAD_LANES_MARKER
         cases = {"absent": b"", "wrong version": marker.replace(b"v1", b"v2"), "truncated": marker[:-1],
-                 "spaced": marker.replace(b".", b" ")}
+                 "spaced": marker.replace(b".", b" "),
+                 # Near matches that contain the marker as a substring must not unblock anything.
+                 "bare substring": marker, "later version": b"\0" + marker + b"0\0",
+                 "suffixed": b"\0" + marker + b"-disabled\0", "prefixed": b"\0no-" + marker + b"\0",
+                 "duplicated": (b"\0" + marker + b"\0") * 2,
+                 "extra substring": b"\0" + marker + b"\0x" + marker + b"0\0"}
         self.select("Standalone")
         for name, tail in cases.items():
             with self.subTest(case=name):
