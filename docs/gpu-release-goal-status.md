@@ -1,10 +1,64 @@
 # TONE3000 GPU release status
 
-## 2026-12-31 v0.0.5 verification in progress
+## 2027-01-01 v0.0.5 requires measured A2 Lite and Full delivery
 
-The v0.0.5 verification remains open. A corrected A2 provider and measured
-calibration/timing handoff, PACE provisioning, and live-host receipts are still
-required before signing or publication.
+The [current product source](https://github.com/Generous-Corp/tone3000-on-pulp-native/blob/f476168535e338b0d624845b0cec4ae95c1a4986/native/src/A2Host.hpp#L175-L204)
+contains this sequence in `native/src/A2Host.hpp` at revision
+`f476168535e338b0d624845b0cec4ae95c1a4986` (lines 183 to 204, excerpt):
+
+```cpp
+    if (const auto held = priorFailure(id); held != TimingSelectionReason::selected)
+      return refuse(timingSelectionReasonName(held));
+    const auto approved = approvedDigest(id);
+    if (id.empty() || approved.empty()) return refuse("no_record");
+    const auto record = loadA2CalibrationResource(kind);
+    if (record.status == A2CalibrationResourceStatus::Absent) return refuse("no_record");
+    if (record.status != A2CalibrationResourceStatus::Loaded || record.recordId != id ||
+        pulp::runtime::sha256_hex(reinterpret_cast<const std::uint8_t*>(record.bytes.data()),
+                                  record.bytes.size()) != approved)
+      return refuse("unreadable_record");
+    const auto calibration = read_gpu_a2_calibration(record.bytes);
+    if (calibration.refusal != GpuA2Refusal::None)
+      return refuse(gpu_a2_refusal_name(calibration.refusal));
+    if (!calibration.calibration) return refuse("unreadable_record");
+    // Both CPU opt-in and GPU preparation require the same approved bytes,
+    // tier kind and measured schedule. No model bytes are needed for selection.
+    const std::string_view tierId = kind == A2CalibrationKind::Lite ? "lite" : "full";
+    const auto selected = selectApprovedTiming(measuredTimingApprovals(), id, approved, tierId,
+                                               rate, prepared.host_block_frames, runtime.lead);
+    if (!selected) return refuse(timingSelectionReasonName(selected.reason));
+    GpuA2HostSetup setup{};
+    if (!selected.timing.applyTo(setup)) return refuse("no_callback_timing");
+```
+
+In that excerpt, a recorded prior failure is checked before the approval, and
+a missing approval or absent resource returns `no_record` before
+`read_gpu_a2_calibration` is called. Lines 200 to 204 then require an approved
+measured timing selection and callback timing before GPU setup. This entry
+does not claim that these paths were executed; runtime ordering and GPU
+admission on a release target remain pending verification. The
+[timing input schema](a2-measured-timing-input-schema.md) records the earlier
+MacBookPro18,4 / 26C62 tier refusal.
+
+The next step is to run the [Pulp 1.333.0 calibrator](https://github.com/Generous-Corp/pulp/blob/ea830d94af0ac49c5d88d86804153b318785a8be/tools/gpu_a2_calibrate/main.cpp)
+on the release target for each tier. Retain every failure. Each tier needs
+12 passing calibration cells and 18 plugin trials covering one and four
+independent processors at 44.1, 48 and 96 kHz with 32, 64 and 128 frames.
+Follow the [timing evidence requirements](a2-measured-timing-input-schema.md).
+The five-format diagnostic build and private blocking probe provide no
+release qualification. Live receipts, signing and publication remain open.
+
+The [AAX sign-only policy](aax-copy-protection.md) requires PACE verification.
+Three tests passed on the source above with
+`PYTHONPATH=tools/release python3 -B -m unittest -v tools.release.test_validate_v004 -k sign_only`.
+The [transcript](release-evidence/receipts/v005-sign-only-policy-20270101.log)
+is 572 bytes, SHA-256
+`b7d218cf67921f28fef20f86b1030036dec361b603ab84508f67aa0e9fa3a4ab`, and
+records only the three test names and their pass results. Which vendor-output
+inputs those tests exercise is not established here and remains pending
+verification against the test bodies.
+Verify the PACE signature on the staged AAX bundle and again on the
+expanded package payload. Sign the installer with Developer ID Installer.
 
 ## 2027-01-01 benchmark verdict diagnostics repaired
 
@@ -77,19 +131,15 @@ CPU. Keep A2 realtime unclaimed.
 
 Pulp v1.333.0 is public. Its annotated tag object is
 `4d070ade1d352c016be08ec62a8dcc372606e658` and it points to source
-`ea830d94af0ac49c5d88d86804153b318785a8be`. The only landed A2-specific item
-found is PR 14330, merged as
-`611ba3b29587537c91a4a5f6c79c7767aad22e2a`. It validates calibration records
-and refuses invalid inputs, but no product code consumes the reader yet. The
-next owner is the Pulp/Vellum coordinator on M5s, who must land the real A2
-provider and provide measured Lite/Full calibration and timing evidence.
+`ea830d94af0ac49c5d88d86804153b318785a8be`. The earlier sweep identified
+[the calibration reader](https://github.com/Generous-Corp/pulp/pull/14330)
+but did not note the reader call in `A2Host.hpp` quoted above. The SDK also contains the
+[A2 streaming backend](https://github.com/Generous-Corp/pulp/blob/ea830d94af0ac49c5d88d86804153b318785a8be/core/gpu_audio/src/detail/a2_streaming_backend.hpp).
+Availability of these interfaces alone does not prove delivery.
 
-The authorized M5 signing owner is the next owner for PACE. The Keychain item
-`pulp-aax-pace-customer-number` was not found, and no wrap/GUID/config file was
-present in the known pilot or PACE directories. The approved route is
-sign-only, so Fusion and wraptool remain out of scope. Once the customer-number
-item and any sign-only configuration are provisioned, that owner must sign the
-corrected package and return the PACE verification receipt.
+The earlier signing check only tested one local credential location.
+The signing owner must verify the established sign-only route using the
+approved credential source. Fusion configuration is unnecessary.
 
 ## 2026-12-31 PR284 merged and benchmark harness rerun
 
