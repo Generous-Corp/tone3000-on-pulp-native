@@ -184,12 +184,70 @@ class Replay(unittest.TestCase):
         second["before"]["gpu_blocks"] += 1
         self.assert_bad_delivery()
 
-    def assert_bad_delivery(self):
-        pattern = "GPU delivery violates per-callback pacing"
+    def repin_raw(self):
         ref = self.write("raw", self.raw)
         self.manifest["raw_lanes"] = [ref]
         self.receipt["a2_raw_lane_sha256"] = [ref["sha256"]]
         self.repin()
+
+    def test_repinned_native_callback_fields(self):
+        # Block stores signed host time and position, even when marked unavailable.
+        # Neither field is copied into v1, so the old capture pin stays valid.
+        row = self.raw["callbacks"][17]
+        for field, valid in (("host_time_ns", True), ("position_samples", True), ("position_samples", False)):
+            row["position_valid"] = valid
+            for value in (-(1 << 63), (1 << 63) - 1, -(1 << 63) - 1, 1 << 63, False, 1.0):
+                with self.subTest(field=field, valid=valid, value=value):
+                    row[field] = value
+                    self.repin_raw()
+                    if type(value) is int and -(1 << 63) <= value < 1 << 63:
+                        self.check()
+                    else:
+                        with self.assertRaisesRegex(ValueError, "invalid raw " + field):
+                            self.check()
+            row[field] = 0
+
+    def test_repinned_native_rig_generation(self):
+        for generation in (1, (1 << 64) - 1, 0, 1 << 64, True, 1.0):
+            with self.subTest(generation=generation):
+                self.raw["rig_generation"] = generation
+                for row in self.raw["callbacks"]:
+                    row["rig_generation"] = generation
+                self.repin_raw()
+                if type(generation) is int and 0 < generation < 1 << 64:
+                    self.check()
+                else:
+                    with self.assertRaisesRegex(ValueError, "invalid rig generation"):
+                        self.check()
+
+    def test_native_exporter_ids(self):
+        producer = replay.load_producer(gate.read_regular_file)
+        observed = json.loads(Path(self.manifest["observed_cell"]["path"]).read_bytes())
+        cycles = json.loads(Path(self.manifest["schedule"]["path"]).read_bytes())["cycles"]
+
+        def validate():
+            return producer.validate_raw([self.raw], observed["cell"], observed, observed["lanes"], cycles)
+
+        for field, label in (("process_id", "process ID"), ("instance_id", "instance ID")):
+            for value in (1, (1 << 63) - 1, 0, -1, 1 << 63, True, 1.0):
+                with self.subTest(field=field, value=value):
+                    self.raw[field] = value
+                    if field == "process_id":
+                        observed[field] = value
+                    else:
+                        for cycle in cycles:
+                            cycle["members"][0][field] = value
+                    if type(value) is int and 0 < value < 1 << 63:
+                        self.assertEqual(len(validate()), 1)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "invalid " + label):
+                            validate()
+            if field == "process_id":
+                self.raw[field] = observed[field] = 1
+
+    def assert_bad_delivery(self):
+        pattern = "GPU delivery violates per-callback pacing"
+        self.repin_raw()
         with self.assertRaisesRegex(ValueError, pattern):
             self.check()
         # Exercise the same collection entry point used by publication.

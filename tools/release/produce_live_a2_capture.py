@@ -96,8 +96,9 @@ def same_typed(left: object, right: object) -> bool:
     return left == right
 
 
-def number(value: object, label: str, minimum: int = 0) -> int:
-    require(type(value) is int and value >= minimum, f"invalid {label}")
+def number(value: object, label: str, minimum: int = 0, maximum: int | None = None) -> int:
+    require(type(value) is int and value >= minimum and (maximum is None or value <= maximum),
+            f"invalid {label}")
     return value
 
 
@@ -242,9 +243,11 @@ def validate_raw(raws: list[dict], cell: dict, observed: dict, lanes: list[dict]
         require(raw["schema"] == "tone3000.raw-a2-capture.v1" and
                 raw["clock_domain"] == "cxx_steady_clock_ns" and raw["schedule_valid"] is False,
                 "processor raw schema/clock/schedule claim")
-        require(number(raw["process_id"], "process ID", 1) == observed["process_id"] and
-                number(raw["instance_id"], "instance ID", 1) > 0 and
-                number(raw["rig_generation"], "rig generation", 1) > 0 and raw["single_rig"] is True and
+        # validA2Capture exports positive int64 IDs. Block carries an unsigned rig generation.
+        number(raw["instance_id"], "instance ID", 1, INT64_MAX)
+        number(raw["rig_generation"], "rig generation", 1, UINT64_MAX)
+        require(number(raw["process_id"], "process ID", 1, INT64_MAX) == observed["process_id"] and
+                raw["single_rig"] is True and
                 number(raw["selected_child_index"], "selected child") == lane["selected_child_index"] and
                 raw["model_id"] == lane["model_id"] and raw["model_sha256"] == cell["model_sha256"] and
                 raw["calibration_id"] == cell["a2_calibration_record"] and
@@ -279,7 +282,7 @@ def validate_raw(raws: list[dict], cell: dict, observed: dict, lanes: list[dict]
             for flag in ("host_time_valid", "position_valid", "steady_sample_valid"):
                 require(type(row[flag]) is bool, f"raw {flag} is not bool")
             for stamp in ("host_time_ns", "position_samples", "steady_sample"):
-                require(type(row[stamp]) is int, f"raw {stamp} is not integer")
+                number(row[stamp], f"raw {stamp}", -INT64_MAX - 1, INT64_MAX)
             steady = row["steady_sample"]
             require(0 <= steady <= INT64_MAX if row["steady_sample_valid"] else steady == 0,
                     "invalid raw steady sample")
