@@ -56,12 +56,14 @@ MACH_TIMEBASE_MAX = (1 << 32) - 1
 MAX_EVIDENCE_BYTES = 64 << 20
 
 
-def read_exact_bounded(fd: int, limit: int, role: str) -> bytes:
+def read_exact_bounded(fd: int, limit: int, role: str, minimum: int = 0) -> bytes:
     """Read the whole of an open file exactly as observed: refuse a size above `limit`, read at most size + 1 bytes
     and refuse any length other than the size, so a file that grew or shrank while it was read is not accepted.
     Failures name the role only, never a path or a value."""
     failure = ValueError(f"{role} is too large or changed while reading")
-    size = os.fstat(fd).st_size
+    size = os.fstat(fd).st_size  # the one observation of the size: every later decision uses this value
+    if size < minimum:
+        raise ValueError(f"{role} is smaller than its minimum size")
     if size > limit:
         raise failure
     chunks, remaining = [], size + 1
@@ -106,9 +108,7 @@ def _read_fixture(path) -> bytes:
     except OSError:
         raise EvidenceError("the fixture is missing or cannot be opened") from None
     try:
-        if not os.fstat(fd).st_size:
-            raise EvidenceError("the fixture is empty")
-        return read_exact_bounded(fd, MAX_FIXTURE_BYTES, "the fixture")
+        return read_exact_bounded(fd, MAX_FIXTURE_BYTES, "the fixture", minimum=1)
     except EvidenceError:
         raise
     except ValueError as error:
@@ -244,9 +244,18 @@ def _complete_timing(manifest, entries, lanes):
         raise EvidenceError("clock metadata must be an object")
     numer = _uint(clock.get("mach_timebase_numer", 0), "Mach timebase numerator", maximum=MACH_TIMEBASE_MAX)
     denom = _uint(clock.get("mach_timebase_denom", 0), "Mach timebase denominator", maximum=MACH_TIMEBASE_MAX)
-    ticks_present = numer or denom or any(entry.get("observed_entry_mach_ticks", 0) or entry.get("outer_exit_mach_ticks", 0)
-                                        for entry in entries) or any(row.get("start_mach_ticks", 0) or row.get("end_mach_ticks", 0)
-                                                                    for lane in lanes for row in lane)
+    # A tick key that is present must be an unsigned integer whatever it holds; only an absent key, or an integer
+    # zero, says the clock was not recorded. Truthiness would let false, 0.0, {}, [], null and "" pass as absent.
+    ticks_present = bool(numer or denom)
+    for entry in entries:
+        for key in ("observed_entry_mach_ticks", "outer_exit_mach_ticks"):
+            if key in entry and _uint(entry[key], key):
+                ticks_present = True
+    for lane in lanes:
+        for row in lane:
+            for key in ("start_mach_ticks", "end_mach_ticks"):
+                if key in row and _uint(row[key], key):
+                    ticks_present = True
     if ticks_present and (not numer or not denom):
         raise EvidenceError("Mach readings require a positive timebase")
     previous_exit = 0
@@ -281,7 +290,7 @@ def _complete_timing(manifest, entries, lanes):
                 row = lane[index]
                 start = _uint(row.get("start_mach_ticks"), "Mach lane start", minimum=1)
                 end = _uint(row.get("end_mach_ticks"), "Mach lane end", minimum=1)
-                if start < previous_tick_end or end < start or end > tick_exit:
+                if start < previous_tick_end or end <= start or end > tick_exit:
                     raise EvidenceError("complete Mach lane intervals must be ordered inside the outer callback")
                 for field, ticks in (("start_mach_ns", start), ("end_mach_ns", end)):
                     if _uint(row.get(field), field) != ticks * numer // denom:
@@ -516,7 +525,15 @@ def check_manifest(directory: Path, expected_heard_lane=None, fixture_path=None)
 
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
-    expected = int(args[1]) if len(args) > 1 else None
+    if not 1 <= len(args) <= 2:
+        print("inconsistent: usage is verify_lane_evidence.py <evidence directory> [heard lane]", file=sys.stderr)
+        return 2
+    expected = None
+    if len(args) == 2:
+        if not args[1].isascii() or not args[1].isdigit():
+            print("inconsistent: the requested heard lane must be a whole number", file=sys.stderr)
+            return 2
+        expected = int(args[1])
     try:
         check_manifest(Path(args[0]), expected)
     except (EvidenceError, ValueError) as error:

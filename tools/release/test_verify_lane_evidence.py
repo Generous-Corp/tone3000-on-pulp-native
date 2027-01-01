@@ -88,6 +88,21 @@ def write(directory, manifest):
     (directory / "lane-evidence.json").write_text(json.dumps(manifest))
 
 
+class _Patches:
+    """Several mock patches entered and left together."""
+    def __init__(self, *patches):
+        self.patches = patches
+
+    def __enter__(self):
+        for patch in self.patches:
+            patch.__enter__()
+
+    def __exit__(self, *exc):
+        for patch in reversed(self.patches):
+            patch.__exit__(*exc)
+        return False
+
+
 class LaneEvidence(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(dir=Path(__file__).parent))
@@ -884,10 +899,10 @@ class LaneEvidence(unittest.TestCase):
         self.mach_capture(offset=offset)
         self.assertTrue(tool.check_manifest(self.dir, expected_heard_lane=0)["complete"])  # the last exit is exactly 2**64 - 1
         self.mach_capture(offset=offset, last_exit_extra=1)
-        with self.assertRaisesRegex(tool.EvidenceError, "Mach exit must be a whole number"):
+        with self.assertRaisesRegex(tool.EvidenceError, "outer_exit_mach_ticks must be a whole number"):
             tool.check_manifest(self.dir, expected_heard_lane=0)
         self.mach_capture(offset=offset, last_exit_extra=2 ** 70)
-        with self.assertRaisesRegex(tool.EvidenceError, "Mach exit must be a whole number"):
+        with self.assertRaisesRegex(tool.EvidenceError, "outer_exit_mach_ticks must be a whole number"):
             tool.check_manifest(self.dir, expected_heard_lane=0)
 
     def test_the_mach_timebase_is_unsigned_32_bit(self):
@@ -1012,6 +1027,154 @@ class LaneEvidence(unittest.TestCase):
             write(self.dir, data)
             with self.subTest(row=key), self.assertRaisesRegex(tool.EvidenceError, f"callbacks {key} must be a whole number"):
                 tool.check_manifest(self.dir, expected_heard_lane=0)
+
+    def fixture_fstat_patch(self, fixture, sizes):
+        """Patch fstat so that the fixture's descriptor reports `sizes` in turn (the last one repeats); others are real."""
+        real_open, real_fstat, real_close, fixture_fds, calls = tool.os.open, tool.os.fstat, tool.os.close, set(), []
+
+        def opening(path, flags, *more):
+            fd = real_open(path, flags, *more)
+            if Path(path) == Path(fixture):
+                fixture_fds.add(fd)
+            return fd
+
+        def closing(fd):
+            fixture_fds.discard(fd)  # descriptor numbers are reused; only the open fixture is special
+            return real_close(fd)
+
+        def statting(fd):
+            if fd not in fixture_fds:
+                return real_fstat(fd)
+            calls.append(fd)
+            return mock.Mock(st_size=sizes[min(len(calls), len(sizes)) - 1])
+
+        return calls, _Patches(mock.patch.object(tool.os, "open", opening), mock.patch.object(tool.os, "close", closing)), \
+            mock.patch.object(tool.os, "fstat", statting)
+
+    def test_the_fixture_size_is_observed_once_and_that_value_decides(self):
+        build(self.dir)
+        fixture = self.fixture_file()
+        real_size = fixture.stat().st_size
+        self.assertEqual(real_size, 524356)
+        for first, second in ((real_size, real_size + 1), (real_size + 1, real_size), (real_size - 1, real_size),
+                              (268435457, real_size), (real_size, 268435457)):
+            calls, opening, statting = self.fixture_fstat_patch(fixture, [first, second])
+            with opening, statting, self.subTest(first=first, second=second):
+                if first == real_size:
+                    self.assertTrue(tool.check_manifest(self.dir, fixture_path=fixture)["complete"])
+                else:
+                    with self.assertRaises(tool.EvidenceError):
+                        tool.check_manifest(self.dir, fixture_path=fixture)
+                self.assertEqual(len(calls), 1)  # a second look at the size would be a second opinion
+
+    def test_an_empty_fixture_is_refused_by_the_shared_reader(self):
+        empty = self.dir / "empty.wav"
+        empty.write_bytes(b"")
+        with self.assertRaisesRegex(tool.EvidenceError, "smaller than its minimum size"):
+            tool._read_fixture(empty)
+        self.assertEqual(tool.read_exact_bounded(os.open(empty, os.O_RDONLY), 10, "role"), b"")
+
+    def test_the_fixture_caller_enforces_the_exact_length(self):
+        build(self.dir)
+        fixture = self.fixture_file()
+        size = fixture.stat().st_size
+        for reported in (size - 1, size + 1, 1):
+            calls, opening, statting = self.fixture_fstat_patch(fixture, [reported])
+            with opening, statting, self.subTest(reported=reported), self.assertRaisesRegex(tool.EvidenceError, "changed while reading"):
+                tool._read_fixture(fixture)
+
+    def test_the_evidence_limit_is_64_mib_and_one_byte_more_is_refused_through_main(self):
+        import contextlib
+        import io
+        self.assertEqual(tool.MAX_EVIDENCE_BYTES, 64 << 20)
+        build(self.dir)
+        manifest = (self.dir / "lane-evidence.json").read_bytes()
+        for size, expected_code in ((tool.MAX_EVIDENCE_BYTES + 1, 2), (tool.MAX_EVIDENCE_BYTES, 0)):
+            (self.dir / "lane-evidence.json").write_bytes(manifest + b" " * (size - len(manifest)))
+            buffer = io.StringIO()
+            with contextlib.redirect_stderr(buffer), contextlib.redirect_stdout(io.StringIO()):
+                code = tool.main([str(self.dir)])
+            with self.subTest(size=size):
+                self.assertEqual(code, expected_code)
+                if expected_code:
+                    self.assertEqual(buffer.getvalue(), "inconsistent: lane evidence is too large or changed while reading\n")
+
+    def test_an_open_failure_after_the_existence_check_names_only_the_role(self):
+        canary = "/CANARY-PATH-4471/lane-evidence.json"
+        build(self.dir)
+        for errno_value, name in ((13, "denied"), (24, "too many open files")):
+            with mock.patch.object(tool.os, "open", side_effect=OSError(errno_value, name, canary)):
+                with self.subTest(errno=errno_value), self.assertRaises(tool.EvidenceError) as raised:
+                    tool.check_manifest(self.dir)
+            self.assertEqual(str(raised.exception), "lane evidence cannot be opened")
+            self.assertNotIn("CANARY", str(raised.exception))
+
+    def test_a_requested_lane_mismatch_never_echoes_either_lane(self):
+        build(self.dir, heard=1)
+        with self.assertRaises(tool.EvidenceError) as raised:
+            tool.check_manifest(self.dir, expected_heard_lane=3)
+        self.assertEqual(str(raised.exception), "heard_lane_index is not the requested lane")
+        self.assertNotRegex(str(raised.exception), r"\d")
+
+    def test_a_malformed_lane_argument_is_a_fixed_message_never_a_traceback_with_the_value(self):
+        import contextlib
+        import io
+        build(self.dir)
+        for argument in ("CANARY-ARG-5520", "-1", "2.0", " 2", "\u0662", "99999999999999999999999999999999999999999999999"):
+            buffer = io.StringIO()
+            with contextlib.redirect_stderr(buffer), contextlib.redirect_stdout(io.StringIO()):
+                code = tool.main([str(self.dir), argument])
+            with self.subTest(argument=argument):
+                self.assertEqual(code, 2)
+                self.assertNotIn("CANARY", buffer.getvalue())
+                self.assertNotIn("Traceback", buffer.getvalue())
+                self.assertNotIn(argument, buffer.getvalue())
+        for arguments in ([], [str(self.dir), "2", "CANARY-EXTRA"]):
+            buffer = io.StringIO()
+            with contextlib.redirect_stderr(buffer):
+                self.assertEqual(tool.main(arguments), 2)
+            self.assertNotIn("CANARY", buffer.getvalue())
+
+    def mach_tick_capture(self, owner, field, value):
+        """A capture with no Mach clock recorded, except that one tick key holds `value` in one row."""
+        build(self.dir, heard=0)
+        data = json.loads((self.dir / "lane-evidence.json").read_text())
+        target, key = (data, "callback_entry") if owner == "entry" else (data["lanes"][1], "callbacks")
+        path = self.dir / target[key + "_file"]
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        rows[2][field] = value
+        content = "".join(json.dumps(row) + "\n" for row in rows)
+        path.write_text(content)
+        target[key + "_sha256"] = sha(content.encode())
+        write(self.dir, data)
+
+    def test_an_absent_clock_accepts_only_absent_or_integer_zero_tick_keys(self):
+        fields = (("entry", "observed_entry_mach_ticks"), ("entry", "outer_exit_mach_ticks"),
+                  ("lane", "start_mach_ticks"), ("lane", "end_mach_ticks"))
+        build(self.dir, heard=0)
+        self.assertTrue(tool.check_manifest(self.dir, expected_heard_lane=0)["complete"])  # absent keys: a legitimate clock-less capture
+        for owner, field in fields:
+            self.mach_tick_capture(owner, field, 0)
+            with self.subTest(field=field, value=0):
+                self.assertTrue(tool.check_manifest(self.dir, expected_heard_lane=0)["complete"])
+            for value in (False, 0.0, {}, [], None, ""):
+                self.mach_tick_capture(owner, field, value)
+                with self.subTest(field=field, value=value), self.assertRaisesRegex(tool.EvidenceError, "must be a whole number"):
+                    tool.check_manifest(self.dir, expected_heard_lane=0)
+
+    def test_a_mach_lane_must_have_a_positive_duration(self):
+        self.mach_capture()
+        data = json.loads((self.dir / "lane-evidence.json").read_text())
+        path = self.dir / data["lanes"][2]["callbacks_file"]
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        rows[5]["end_mach_ticks"] = rows[5]["start_mach_ticks"]
+        rows[5]["end_mach_ns"] = rows[5]["start_mach_ns"]
+        content = "".join(json.dumps(row) + "\n" for row in rows)
+        path.write_text(content)
+        data["lanes"][2]["callbacks_sha256"] = sha(content.encode())
+        write(self.dir, data)
+        with self.assertRaisesRegex(tool.EvidenceError, "Mach lane intervals must be ordered"):
+            tool.check_manifest(self.dir, expected_heard_lane=0)
 
     def test_missing_inputs_are_reported_by_role_and_never_by_path(self):
         import contextlib
