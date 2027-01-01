@@ -934,6 +934,25 @@ original SHA-256. Reference the staged paths in lane order, then pin the
 replay manifest and receipt. The lane digests stay unchanged. A path change
 after pinning invalidates the manifest digest.
 
+Run the staging tool only after checking the native manifest and recording
+the SHA-256 of that manifest and each original raw export separately. Supply
+absolute physical paths. Use a new destination outside the original export,
+under an existing private directory.
+
+```sh
+python3 -B tools/release/stage_a2_raw_lanes.py \
+  --source "$QUAD_EXPORT" --destination "$STAGED_LANES" \
+  --manifest-sha256 "$QUAD_MANIFEST_SHA256" \
+  --raw-sha256 "$LANE_0_SHA256" "$LANE_1_SHA256" "$LANE_2_SHA256" "$LANE_3_SHA256"
+```
+
+Keep the printed digest and the private `staging.json` report with the
+operator records. It pairs each original and copy digest after reading
+back all four copies. A failure leaves any partial output unused. Preserve
+it and retry in a fresh destination. Staging proves copy integrity only.
+Keep `quad_evidence` pointed at the original manifest, reference the four
+copies in `raw_lanes` and run full receipt replay before qualification.
+
 Preflight checks the producer and its sibling fixture reader against their
 reviewed SHA-256 digests. Keep both in the same release tools directory.
 All retained files must be regular, single-link files. Use absolute physical
