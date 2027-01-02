@@ -50,7 +50,13 @@ constexpr auto namesOverhead = blockNamesTag.size() + sizeof(uint32_t) +
     Processor::maxBlocks * (8 * sizeof(uint32_t) + 3 * blockNameLimit + artworkUrlLimit);
 constexpr std::array<uint8_t, 4> gpuStateTag{'T', '3', 'G', '1'};
 constexpr std::array<uint8_t, 4> cpuStateTag{'T', '3', 'G', '0'};
+// Keep the historical preset file-size allowance in strict builds too. The
+// strict decoder still rejects this preview-only state extension.
+constexpr std::size_t gpuDelayStateAllowance = 6;
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
 constexpr std::array<uint8_t, 4> gpuDelayStateTag{'T', '3', 'D', '1'};
+static_assert(gpuDelayStateAllowance == gpuDelayStateTag.size() + 2);
+#endif
 constexpr std::array<uint8_t, 4> stateTag{'T', '3', 'R', '1'};
 constexpr std::array<uint8_t, 4> oldChainTag{'T', '3', 'R', '2'};
 constexpr std::array<uint8_t, 4> trimChainTag{'T', '3', 'R', '3'};
@@ -309,7 +315,6 @@ void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::opti
     for (auto& solo : laneSolo_) solo.store(false);
   branchedRouting_.store(rig_->route != 0, std::memory_order_relaxed);
   updateTail();
-  updateLatency();
   // Carried retries alone must not add a wait to unrelated control edits.
   deferredA2_ = pending;
   if (reclaimRetired(releasing || newPending) && pending.any() &&
@@ -321,7 +326,12 @@ void Processor::exchangeRig(std::unique_ptr<Rig> rig) {
   retired_.push_back(std::move(rig_));
   rig_ = std::move(rig);
   rig_->captureGeneration = ++captureGeneration_;
+  // A host must not observe a new playing rig before its latency is visible.
+  updateLatency();
   published_.store(rig_.get());
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  if (testAfterRigPublish_) testAfterRigPublish_(this, testRigPublishContext_);
+#endif
 }
 
 // Under rigMutex_. Charge the source on observation, even if its park
@@ -809,7 +819,10 @@ Processor::GpuStatus Processor::gpuStatus() const {
         a2Status.reason = failure;
         a2Status.explanation = explainA2Gpu(a2Status.reason);
       }
-      if (isA2) status.noteA2(a2Status, index);
+      if (isA2) {
+        status.noteA2(a2Status, index);
+        status.noteA2Path(stage);
+      }
       if (!isA2 || (!a2Status.eligible && a2Status.reason.empty()))
         status.noteModel(stage.gpuEligibility(), stage.gpuProblem());
       if (stage.latencySamples() > 0) {
@@ -1134,7 +1147,7 @@ std::optional<Processor::CatalogReplaceTarget> Processor::catalogReplaceTarget(s
   if (index >= rig_->blocks.size()) return {};
   return CatalogReplaceTarget{index, std::visit([](const auto& asset) -> std::weak_ptr<const void> {
     return asset->identity;
-  }, rig_->blocks[index].asset)};
+  }, rig_->blocks[index].asset), rig_->restoreGeneration + controlRestoreGeneration_};
 }
 
 void Processor::installBlock(BlockAsset asset, bool append,
@@ -1143,7 +1156,8 @@ void Processor::installBlock(BlockAsset asset, bool append,
   std::lock_guard lock(rigMutex_);
   if (replace) {
     const auto target = replace->identity.lock();
-    if (!target || replace->index >= rig_->blocks.size() ||
+    if (!target || replace->restoreGeneration != rig_->restoreGeneration + controlRestoreGeneration_ ||
+        replace->index >= rig_->blocks.size() ||
         !std::visit([&](const auto& current) { return current->identity == target; },
                     rig_->blocks[replace->index].asset)) {
       throw std::runtime_error("The selected block changed during the download");
@@ -1852,7 +1866,8 @@ PresetValues Processor::loadPreset(const std::filesystem::path& file) {
   constexpr auto currentOverhead = payloadOverhead + controls.size() * sizeof(uint32_t);
   constexpr auto oldOverhead = payloadOverhead + 2 * sizeof(uint32_t);
   const auto bytes = readAsset(file, rigLimit + currentOverhead + 2 * sizeof(uint32_t) +
-      maxBlocks * (blockOverhead + 1) + gpuStateTag.size() + gpuDelayStateTag.size() + 2 + namesOverhead);
+      maxBlocks * (blockOverhead + 1) + gpuStateTag.size() + gpuDelayStateAllowance +
+      namesOverhead);
   const bool old = bytes.size() >= oldOverhead &&
       std::equal(oldPresetTag.begin(), oldPresetTag.end(), bytes.begin());
   constexpr auto gateControlCount = 7;
@@ -2013,6 +2028,7 @@ bool Processor::restoreRigState(std::span<const uint8_t> bytes, RigChange change
     if (!rig->legacyCpuState) {
       bytes = bytes.subspan(gpuStateTag.size());
       if (bytes.empty()) return false;
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
       if (bytes.size() >= gpuDelayStateTag.size() &&
           std::equal(gpuDelayStateTag.begin(), gpuDelayStateTag.end(), bytes.begin())) {
         if (bytes.size() < gpuDelayStateTag.size() + 2) return false;
@@ -2024,6 +2040,7 @@ bool Processor::restoreRigState(std::span<const uint8_t> bytes, RigChange change
         bytes = bytes.subspan(2);
         if (bytes.empty()) return false;
       }
+#endif
     }
     std::optional<std::vector<BlockNames>> savedNames;
     const bool hasTally = bytes.size() >= blockModelTallyTag.size() &&
@@ -2176,6 +2193,9 @@ bool Processor::restoreRigState(std::span<const uint8_t> bytes, RigChange change
       for (std::size_t i = 0; i < savedNames->size(); ++i)
         rig->blocks[i].names = std::move((*savedNames)[i]);
     }
+    // Validate the complete embedded payload before touching a pending
+    // preference. Per-asset limits do not imply the aggregate rig limit.
+    rig->summarize();
     std::lock_guard lock(rigMutex_);
 #if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
     // A host may restore state while callbacks still run. Keep the current
@@ -2183,70 +2203,83 @@ bool Processor::restoreRigState(std::span<const uint8_t> bytes, RigChange change
     const auto restoredGpuRequest = rig->gpuRequested;
     const auto restoredA1Delay = rig->a1Delay;
     const auto restoredA2Delay = rig->a2Delay;
-    const bool effectiveGpuRequest = pendingGpuRequest_.value_or(rig_->gpuRequested);
-    const bool effectiveLegacyCpuState = pendingGpuRequest_ ? pendingGpuLegacyCpuState_
-                                                          : rig_->legacyCpuState;
-    if (rigPrepared_ && (change == RigChange::restore || change == RigChange::preset) &&
-        (pendingGpuRequest_.has_value() ||
-         requestedA1Delay_ != preparedA1Delay_ || requestedA2Delay_ != preparedA2Delay_ ||
-         restoredGpuRequest != effectiveGpuRequest ||
-         rig->legacyCpuState != effectiveLegacyCpuState ||
-         restoredA1Delay != requestedA1Delay_ || restoredA2Delay != requestedA2Delay_) &&
-        rig->route == rig_->route && rig->mergeOffset == rig_->mergeOffset &&
+    const auto namesEqual = [](const BlockNames& a, const BlockNames& b) {
+      return a.tone == b.tone && a.model == b.model && a.artwork == b.artwork &&
+             a.toneId == b.toneId && a.modelId == b.modelId && a.modelPage == b.modelPage &&
+             a.hasOtherModels == b.hasOtherModels && a.gear == b.gear &&
+             a.modelPosition == b.modelPosition && a.modelCount == b.modelCount;
+    };
+    const bool sameDsp = rigPrepared_ && (change == RigChange::restore || change == RigChange::preset) &&
+        rig->route == rig_->route &&
+        (!(rig->route & mergeRoute) || rig->mergeOffset == rig_->mergeOffset) &&
         rig->pan == rig_->pan && rig->blocks.size() == rig_->blocks.size() &&
         std::ranges::equal(rig->blocks, rig_->blocks, [](const Block& incoming, const Block& playing) {
           if (incoming.asset.index() != playing.asset.index() ||
               incoming.settings != playing.settings || incoming.lane != playing.lane) return false;
-          const auto namesEqual = [](const BlockNames& a, const BlockNames& b) {
-            return a.tone == b.tone && a.model == b.model && a.artwork == b.artwork &&
-                   a.toneId == b.toneId && a.modelId == b.modelId && a.modelPage == b.modelPage &&
-                   a.hasOtherModels == b.hasOtherModels && a.gear == b.gear &&
-                   a.modelPosition == b.modelPosition && a.modelCount == b.modelCount;
-          };
-          if (!namesEqual(incoming.names, playing.names)) return false;
           if (const auto model = std::get_if<ModelAsset>(&incoming.asset))
             return *(*model)->bytes == *std::get<ModelAsset>(playing.asset)->bytes;
           return *std::get<IrAsset>(incoming.asset)->bytes ==
                  *std::get<IrAsset>(playing.asset)->bytes;
-        })) {
-      // A preference-only restore is a control request. Preserve the exact
-      // playing stages and their histories until host preparation.
+        });
+    if (sameDsp) {
+      // A recall that changes only display metadata or preferences retains
+      // every playing stage, lease and delay history. Publish metadata on a
+      // copy; the control generation does not restart the audio fade.
+      std::vector<ChainSnapshot> nextUndo;
+      if (change == RigChange::preset) {
+        nextUndo = undo_;
+        retainHistory(nextUndo, captureChain());
+      }
+      const bool changedNames = !std::ranges::equal(rig->blocks, rig_->blocks,
+          [&](const Block& incoming, const Block& playing) {
+            return namesEqual(incoming.names, playing.names);
+          });
+      const bool changedInactiveMergeOffset = !(rig->route & mergeRoute) &&
+          rig->mergeOffset != rig_->mergeOffset;
+      if (changedNames || changedInactiveMergeOffset) {
+        auto retained = std::make_unique<Rig>(*rig_);
+        for (std::size_t i = 0; i < retained->blocks.size(); ++i)
+          retained->blocks[i].names = std::move(rig->blocks[i].names);
+        retained->mergeOffset = rig->mergeOffset;
+        // This publication only changes inactive controls. Running it through the DSP
+        // edit path could retry an A2 provider or replace a late stage.
+        exchangeRig(std::move(retained));
+        reclaimRetired(false);
+        scheduleA2Observation();
+      }
       pendingGpuRequest_ = restoredGpuRequest == rig_->gpuRequested
           ? std::nullopt : std::optional<bool>(restoredGpuRequest);
       pendingGpuLegacyCpuState_ = rig->legacyCpuState;
       requestedA1Delay_ = restoredA1Delay;
       requestedA2Delay_ = restoredA2Delay;
       if (!pendingGpuRequest_) rig_->legacyCpuState = rig->legacyCpuState;
-      if (change == RigChange::restore) {
-        undo_.clear();
-        redo_.clear();
-        lastHistoryKey_.reset();
-      } else {
-        retainHistory(undo_, captureChain());
-        redo_.clear();
-        lastHistoryKey_.reset();
-      }
+      undo_ = std::move(nextUndo);
+      redo_.clear();
+      lastHistoryKey_.reset();
       ++controlRestoreGeneration_;
       for (auto& solo : laneSolo_) solo.store(false);
       return true;
     }
+    std::optional<bool> nextPendingGpu;
+    bool nextPendingLegacyCpu = false;
     if (rigPrepared_ && restoredGpuRequest != rig_->gpuRequested) {
-      pendingGpuRequest_ = restoredGpuRequest;
-      pendingGpuLegacyCpuState_ = rig->legacyCpuState;
+      nextPendingGpu = restoredGpuRequest;
+      nextPendingLegacyCpu = rig->legacyCpuState;
       rig->gpuRequested = rig_->gpuRequested;
       rig->legacyCpuState = rig_->legacyCpuState;
       rig->a1Delay = rig_->a1Delay;
       rig->a2Delay = rig_->a2Delay;
-    } else {
-      pendingGpuRequest_.reset();
-      pendingGpuLegacyCpuState_ = false;
     }
-    requestedA1Delay_ = restoredA1Delay;
-    requestedA2Delay_ = restoredA2Delay;
 #endif
     beginA2Edit(*rig);
     if (rigPrepared_) prepareRestoredRig(*rig, change == RigChange::preset);
     publishRig(std::move(rig), change);
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+    pendingGpuRequest_ = nextPendingGpu;
+    pendingGpuLegacyCpuState_ = nextPendingLegacyCpu;
+    requestedA1Delay_ = restoredA1Delay;
+    requestedA2Delay_ = restoredA2Delay;
+#endif
     return true;
   } catch (const std::exception& error) {
     pulp::runtime::log_warn("Could not restore TONE3000 rig: {}", error.what());

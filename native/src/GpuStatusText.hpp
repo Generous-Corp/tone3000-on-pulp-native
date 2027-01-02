@@ -19,6 +19,11 @@ inline constexpr bool previewGpuStatusText = false;
 
 inline std::string describeGpuStatus(const Processor::GpuStatus& status,
                                      GpuStatusDetail detail = GpuStatusDetail::Full) {
+  const bool queuedA2Tail = previewGpuStatusText && status.a2QueuedGpuTail;
+  const bool mixedA2Reserve = previewGpuStatusText && status.a2CpuReserve &&
+      status.gpuActive();
+  const bool protectedA2Reserve = previewGpuStatusText && status.a2CpuReserve &&
+      !status.gpuActive();
   const auto pending = [&status, detail](std::string text) {
     if (previewGpuStatusText && status.pendingGpuSwitch)
       text += detail == GpuStatusDetail::Summary ? " · pending" :
@@ -28,7 +33,9 @@ inline std::string describeGpuStatus(const Processor::GpuStatus& status,
   if (previewGpuStatusText && detail == GpuStatusDetail::Summary && status.pendingGpuSwitch) {
     const bool unknown = status.gpuStages &&
         status.activeGpuStages + status.primingStages + status.fallbackStages != status.gpuStages;
-    std::string compact = status.dropoutBlocks ? "Dropout · CPU" : unknown ? "Audio engine unknown" :
+    std::string compact = queuedA2Tail || mixedA2Reserve ? "GPU + CPU fallback" :
+        protectedA2Reserve ? "CPU fallback" :
+        status.dropoutBlocks ? "Dropout · CPU" : unknown ? "Audio engine unknown" :
         status.mixedDeliveryHistory ? (status.fallbackStages ? "GPU + CPU fallback" : "GPU selected") :
         status.fallbackStages && status.gpuActive() ? "GPU + CPU fallback" :
         status.fallbackStages ? "CPU fallback" : status.gpuActive() ? "GPU audio" :
@@ -53,8 +60,12 @@ inline std::string describeGpuStatus(const Processor::GpuStatus& status,
   };
   if (status.dropoutBlocks) {
     const bool full = detail == GpuStatusDetail::Full;
-    std::string text = full ? "Dropouts " + std::to_string(status.dropoutBlocks) : "Dropout";
-    text += " · CPU until audio restarts";
+    std::string text = queuedA2Tail || mixedA2Reserve ? "GPU + CPU fallback" :
+        protectedA2Reserve ? "CPU fallback" :
+        full ? "Dropouts " + std::to_string(status.dropoutBlocks) : "Dropout";
+    if (queuedA2Tail || mixedA2Reserve || protectedA2Reserve) {
+      if (full) text += " · Dropouts " + std::to_string(status.dropoutBlocks);
+    } else text += " · CPU until audio restarts";
     if (full)
       text += " · GPU blocks " + std::to_string(status.gpuBlocks) +
               " · Fallback " + std::to_string(status.fallbackBlocks) +
@@ -77,7 +88,11 @@ inline std::string describeGpuStatus(const Processor::GpuStatus& status,
   // A delivery snapshot gives totals, not the order of GPU and CPU blocks.
   // In a mixed history only the selected engine is known.
   const char* backend = "GPU ready";
-  if (status.activeGpuStages + status.primingStages + status.fallbackStages != status.gpuStages)
+  if (queuedA2Tail || mixedA2Reserve)
+    backend = "GPU + CPU fallback";
+  else if (protectedA2Reserve)
+    backend = "CPU fallback";
+  else if (status.activeGpuStages + status.primingStages + status.fallbackStages != status.gpuStages)
     backend = "Audio engine unknown";
   else if (status.mixedDeliveryHistory)
     backend = status.fallbackStages
