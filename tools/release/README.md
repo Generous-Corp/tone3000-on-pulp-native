@@ -5,6 +5,10 @@ versions without `v`, and the expected Developer ID team. Retain both original a
 Take approved SHA-256 values from the Pulp release record and its Vellum lock file.
 Never derive them from the inputs under test.
 
+For strict and preview releases, omit `T3K_PREVIEW_TEST_COMMIT` or leave exactly
+one empty `T3K_PREVIEW_TEST_COMMIT:STRING=` entry. Use LF or CRLF cache lines.
+Only staging reads the build cache. Both staging and installer validation reject the private `0.0.5 preview test` label in every product executable.
+
 ## Explicit 0.0.5 preview
 
 Strict validation is the default. A missing class on an installer receipt means strict.
