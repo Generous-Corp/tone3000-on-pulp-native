@@ -2605,7 +2605,7 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "timing approval"):
                 self.check()
 
-    def test_preview_installer_refuses_calibration_alone_in_each_format(self):
+    def test_preview_installer_refuses_nonrelease_images_in_each_format(self):
         self.set_fixture_release_version("0.0.5")
         self.add_pace_signature()
         preview_fixture(self, self.args, [self.record(fmt).parent for fmt in self.bundles])
@@ -2615,6 +2615,7 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
                 binary = bundle / "Contents/MacOS" / gate.NAME
                 clean = binary.read_bytes()
                 for invalid, message in (
+                        (clean + b"0.0.5 preview test\0", "private preview test label"),
                         (clean + b"T3K-A2-STRICT-CALIBRATION-v1\0", "compiled A2 calibration"),
                         (clean.replace(b"__t3k_a2_preview", b"__other_section\0"), "linked A2 preview")):
                     binary.write_bytes(invalid)
@@ -2684,6 +2685,20 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
             with self.assertRaises(ValueError):
                 preview_records.check_files(root, pins)
             path.unlink()
+
+    def test_strict_distribution_installer_refuses_private_images(self):
+        self.set_fixture_release_version("0.0.5")
+        self.args.release_class = "strict"
+        self.add_release_evidence()
+        with self.successor_sdk_approval():
+            self.check()
+            for fmt, bundle in self.bundles.items():
+                binary = bundle / "Contents/MacOS" / gate.NAME
+                clean = binary.read_bytes()
+                binary.write_bytes(clean + b"0.0.5 preview test\0")
+                with self.subTest(fmt=fmt), self.assertRaisesRegex(ValueError, "private preview test label"):
+                    self.check()
+                binary.write_bytes(clean)
 
     def test_v005_checks_all_five_formats_with_one_expected_version(self):
         self.set_fixture_release_version("0.0.5")

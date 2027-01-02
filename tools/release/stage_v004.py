@@ -92,9 +92,8 @@ def verify_build_configuration(args):
     }
     if version == "0.0.5":
         expected["T3K_REQUIRE_A2_PROVIDER"] = "ON"
-    lines = (args.build / "CMakeCache.txt").read_text().splitlines()
-    if gate.preview_requested(args):
-        preview_records.check_cache(args, lines=lines)
+    lines = preview_records.read_cache(args)
+    preview_records.check_cache(args, lines=lines, preview=gate.preview_requested(args))
     clients = [line for line in lines if line.startswith("T3K_CATALOG_CLIENT_ID:")]
     require(len(clients) == 1 and re.fullmatch(r"T3K_CATALOG_CLIENT_ID:STRING=[A-Za-z0-9._~-]+", clients[0]),
             "missing, duplicate or invalid CMake setting: T3K_CATALOG_CLIENT_ID")
