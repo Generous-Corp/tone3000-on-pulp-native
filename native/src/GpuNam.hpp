@@ -397,7 +397,8 @@ private:
   static std::unique_ptr<GpuNam> create(std::span<const uint8_t> bytes, nam::DSP& cpu,
                                         std::string_view& problem,
                                         ShadowPolicy shadowPolicy, bool runTransportWorker,
-                                        NamShadowObserver* observer, bool preserveGpuDelay
+                                        NamShadowObserver* observer, bool preserveGpuDelay,
+                                        uint32_t leadBlocks = lead
 #if T3K_HAS_A2_PROVIDER_API
                                         , A2Worker::Policy workerPolicy = A2Worker::setTimeConstraint
 #endif
@@ -408,7 +409,7 @@ private:
     if (model.eligibility != GpuEligibility::Eligible) return {};
 
     if (preserveGpuDelay) {
-      auto delayed = delayedCpu(bytes, lead, 0, observer, false);
+      auto delayed = delayedCpu(bytes, leadBlocks, 0, observer, false);
       if (!delayed) problem = "CPU reserve preparation failed";
       return delayed;
     }
@@ -451,7 +452,7 @@ private:
     setup.family = NeuralFamily::WaveNet;
     setup.model = std::move(modelResult.model);
     setup.channels = 1;
-    setup.lead_blocks = lead;
+    setup.lead_blocks = leadBlocks;
     setup.capacity = capacity;
     setup.max_inflight = 4;
     setup.prewarm_blocks = (std::max(0, cpu.GetPrewarmSamples()) + quantum - 1) / quantum;
@@ -486,10 +487,10 @@ private:
 #if T3K_HAS_A2_PROVIDER_API
     // A test that drives the transport itself passes false.
     const bool started = runTransportWorker
-        ? gpu->startOwnTransport(lead, capacity, workerPolicy)
-        : gpu->startTransport(lead, capacity, false);
+        ? gpu->startOwnTransport(leadBlocks, capacity, workerPolicy)
+        : gpu->startTransport(leadBlocks, capacity, false);
 #else
-    const bool started = gpu->startTransport(lead, capacity, runTransportWorker);
+    const bool started = gpu->startTransport(leadBlocks, capacity, runTransportWorker);
 #endif
     if (!started) {
       problem = "GPU audio transport preparation failed";

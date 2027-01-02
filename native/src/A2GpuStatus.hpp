@@ -21,8 +21,19 @@ constexpr A2GpuExplanation explainA2Gpu(std::string_view reason) noexcept {
     return {"Another app is using A2 GPU audio. Using CPU.", "A2 GPU in use"};
   if (reason == "stream_count_unavailable")
     return {"This host cannot check the A2 GPU stream count. Using CPU.", "A2 count unavailable"};
+#if !defined(T3K_HAS_A2_PREVIEW_RECORDS) || !T3K_HAS_A2_PREVIEW_RECORDS
   if (reason == "no_record")
     return {"No A2 GPU calibration was found for this Mac. Using CPU.", "A2 on CPU"};
+#else
+  if (reason == "no_record")
+    return {"A2 GPU is not measured on this Mac and macOS build. Using CPU.", "A2 not measured"};
+#endif
+  if (reason == "preview_full_not_measured")
+    return {"A2 Full GPU is not measured on this Mac and macOS build. Using CPU.",
+            "A2 Full not measured"};
+  if (reason == "preview_delay_unavailable")
+    return {"GPU is not available at this delay on this Mac. Try Safer. Using CPU.",
+            "A2: try Safer"};
   if (reason == "unreadable_record")
     return {"The A2 GPU calibration record is damaged or unreadable. Using CPU.",
             "A2 calibration unreadable"};

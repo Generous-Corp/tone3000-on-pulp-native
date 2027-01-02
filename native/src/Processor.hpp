@@ -7,6 +7,7 @@
 #include "CabinetStage.hpp"
 #include "ChainRate.hpp"
 #include "EditorPreferences.hpp"
+#include "GpuDelayChoice.hpp"
 #include "NoiseGate.hpp"
 #include "NamStage.hpp"
 #include "MergeStage.hpp"
@@ -240,6 +241,7 @@ public:
     std::size_t cpuStages = 0, gpuStages = 0, gpuEligibleStages = 0;
     std::size_t activeGpuStages = 0, primingStages = 0, fallbackStages = 0;
     std::size_t a2LiteStages = 0, a2FullStages = 0, activeA2GpuStages = 0;
+    bool previewA2Measured = false;
     // Prepared A2 stages by the thread that hands their blocks to the GPU.
     std::size_t a2RealtimeWorkers = 0, a2FallbackWorkers = 0;
     std::string_view a2Refusal;
@@ -249,6 +251,10 @@ public:
     bool mixedDeliveryHistory = false;
     std::size_t workerShadowStages = 0;
     uint64_t gpuBlocks = 0, fallbackBlocks = 0, completedBlocks = 0;
+    // SDK missed_blocks counts callbacks played without their GPU result,
+    // not calibration deadline misses or all late provider results.
+    uint64_t missedGpuBlocks = 0;
+    double sampleRate = 48000.0;
     uint64_t dropoutBlocks = 0, protectedCpuBlocks = 0;
     pulp::gpu_audio::GpuAudioRecoveryReason recovery{};
     std::string_view problem;
@@ -274,6 +280,7 @@ public:
     }
 
     void noteA2(const a2::StageStatus& stage, std::size_t index) noexcept {
+      previewA2Measured |= stage.previewMeasured;
       if (stage.tier) {
         if (stage.tier->kind == A2Model::Kind::Lite) ++a2LiteStages;
         else ++a2FullStages;
@@ -318,6 +325,7 @@ public:
       }
       gpuBlocks += delivery.gpu_blocks;
       fallbackBlocks += delivery.cpu_fallback_blocks;
+      missedGpuBlocks += transport.missed_blocks;
       completedBlocks += transport.produced_blocks;
       if (transport.recovery_reason != GpuAudioRecoveryReason::None)
         recovery = transport.recovery_reason;
@@ -347,6 +355,8 @@ public:
   std::unique_ptr<A2Capture> takeA2Capture(bool includePartial = false);
 
   void setGpuRequested(bool requested);
+  bool setGpuDelayChoice(bool a2, GpuDelayChoice choice);
+  GpuDelayState gpuDelayState() const;
   // Control/UI idle service for a retry deferred by retired-reader quiescence.
   bool serviceA2Control();
   bool setBlockSettings(std::size_t index, BlockSettings settings,
@@ -998,6 +1008,8 @@ private:
     // GPU support is built in. Only an explicit selection or a saved GPU
     // preference opts in. Preserve tagless projects until the first choice.
     bool gpuRequested = false;
+    GpuDelayChoice a1Delay = GpuDelayChoice::safer;
+    GpuDelayChoice a2Delay = GpuDelayChoice::safer;
     bool legacyCpuState = false;
     int gpuChainSamples = 0;
     bool hasA2Gpu = false;
@@ -1192,7 +1204,10 @@ private:
   int rigFrames_ = 128;
   int conversionLatency_ = 0;
   bool rigPrepared_ = false;
+  GpuDelayChoice preparedA1Delay_ = GpuDelayChoice::safer;
+  GpuDelayChoice preparedA2Delay_ = GpuDelayChoice::safer;
 #if (defined(T3K_HAS_A2_MEASURED_TIMING_APPROVALS) && T3K_HAS_A2_MEASURED_TIMING_APPROVALS) || \
+    (defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS) || \
     (defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF)
   bool observeHost_ = true;
 #else

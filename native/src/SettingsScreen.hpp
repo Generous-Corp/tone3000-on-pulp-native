@@ -1,6 +1,7 @@
 #pragma once
 
 #include "EditorPreferences.hpp"
+#include "GpuDelayChoice.hpp"
 
 #include <pulp/state/properties_file.hpp>
 #include <vellum/view/buttons.hpp>
@@ -8,6 +9,7 @@
 #include <vellum/view/widgets.hpp>
 
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <memory>
 #include <string>
@@ -19,9 +21,12 @@ class SettingsScreen final : public vellum::view::View {
 public:
   SettingsScreen(std::string preferencesPath, std::function<void()> close,
                  std::function<void(bool)> applyGateVisibility, std::string version = {},
-                 std::function<void()> about = {}, std::function<void(bool)> applyInfoBar = {})
+                 std::function<void()> about = {}, std::function<void(bool)> applyInfoBar = {},
+                 std::function<GpuDelayState()> readGpuDelay = {},
+                 std::function<void(bool, GpuDelayChoice)> requestGpuDelay = {})
       : preferencesPath_(std::move(preferencesPath)), applyGateVisibility_(std::move(applyGateVisibility)),
-        applyInfoBar_(std::move(applyInfoBar)) {
+        applyInfoBar_(std::move(applyInfoBar)), readGpuDelay_(std::move(readGpuDelay)),
+        requestGpuDelay_(std::move(requestGpuDelay)) {
     flex().flex_grow = 1;
     set_access_role(AccessRole::dialog);
     set_access_label("Settings");
@@ -58,6 +63,30 @@ public:
 
     blockSize_ = &addSwitch("Per-Block NAM Size", blockSizeControlPreference);
     blockNormalize_ = &addSwitch("Per-Block Normalization", blockNormalizeControlPreference);
+    constexpr std::array choices{
+        std::pair{false, GpuDelayChoice::safer}, std::pair{false, GpuDelayChoice::lower},
+        std::pair{true, GpuDelayChoice::safer}, std::pair{true, GpuDelayChoice::lower}};
+    constexpr std::array labels{"A1 Safer · 384 samples", "A1 Lower · 256 samples",
+                                "A2 Safer · 768 samples", "A2 Lower · 512 samples"};
+    for (std::size_t i = 0; i < choices.size(); ++i) {
+      auto button = std::make_unique<TierButton>(labels[i], "Applies at the next host prepare");
+      button->on_click = [this, choice = choices[i]] {
+        if (requestGpuDelay_) requestGpuDelay_(choice.first, choice.second);
+        refresh();
+      };
+      gpuDelayButtons_[i] = button.get();
+      content_->add_child(std::move(button));
+    }
+    auto reset = std::make_unique<VersionButton>("Reset to safe");
+    reset->on_click = [this] {
+      if (requestGpuDelay_) {
+        requestGpuDelay_(false, GpuDelayChoice::safer);
+        requestGpuDelay_(true, GpuDelayChoice::safer);
+      }
+      refresh();
+    };
+    resetGpuDelay_ = reset.get();
+    content_->add_child(std::move(reset));
     if (!version.empty() && about) {
       auto versionLink = std::make_unique<VersionButton>("TONE3000 v" + version);
       versionLink->set_access_label(versionLink->label() + ", version and licenses");
@@ -83,8 +112,22 @@ public:
     blockSize_->set_on(preferences.get_bool(blockSizeControlPreference).value_or(false), false);
     blockNormalize_->set_on(preferences.get_bool(blockNormalizeControlPreference).value_or(false), false);
     pitch_->set_on(preferences.get_bool(pitchControlPreference).value_or(false), false);
+    refreshGpuDelayState();
     saveFailed_ = false;
     request_repaint();
+  }
+
+  void refreshGpuDelayState() {
+    if (!readGpuDelay_) return;
+    const auto delay = readGpuDelay_();
+    gpuDelayButtons_[0]->setSelected(delay.a1 == GpuDelayChoice::safer);
+    gpuDelayButtons_[1]->setSelected(delay.a1 == GpuDelayChoice::lower);
+    for (std::size_t i = 2; i < gpuDelayButtons_.size(); ++i)
+      gpuDelayButtons_[i]->setSelected(static_cast<unsigned>(delay.a2) == i - 2);
+    if (gpuDelayPending_ != delay.pending) {
+      gpuDelayPending_ = delay.pending;
+      request_repaint();
+    }
   }
 
   bool fullDefault() const { return fullDefault_; }
@@ -110,8 +153,9 @@ private:
   static constexpr float fullTop = 542;
   static constexpr float blockSizeTop = 615;
   static constexpr float normalizationTop = 690;
-  static constexpr float versionTop = 764;
-  static constexpr float contentHeight = 800;
+  static constexpr float gpuHeadingTop = 785;
+  static constexpr float versionTop = 1240;
+  static constexpr float contentHeight = 1280;
 
   class Content final : public vellum::view::View {
   public:
@@ -134,6 +178,10 @@ private:
     full_->set_bounds({left, fullTop, width, 48});
     blockSize_->set_bounds({left + width - 40, blockSizeTop, 40, 24});
     blockNormalize_->set_bounds({left + width - 40, normalizationTop, 40, 24});
+    constexpr std::array tops{838.f, 893.f, 997.f, 1052.f};
+    for (std::size_t i = 0; i < gpuDelayButtons_.size(); ++i)
+      gpuDelayButtons_[i]->set_bounds({left, tops[i], width, 48});
+    resetGpuDelay_->set_bounds({left, 1117, width, 24});
     if (version_) version_->set_bounds({left, versionTop, width, 24});
   }
 
@@ -176,6 +224,15 @@ private:
     canvas.set_font("Arial", 14);
     canvas.fill_text("Show the LITE/FULL switch on A2 NAM blocks.", left, blockSizeTop + 45);
     canvas.fill_text("Show the normalization control on each NAM block.", left, normalizationTop + 45);
+    canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
+    canvas.set_font_full("Arial", 16, 600, 0, 0);
+    canvas.fill_text("Experimental GPU", left, gpuHeadingTop);
+    canvas.fill_text("A1 delay", left, 826);
+    canvas.fill_text("A2 Lite / Full delay", left, 985);
+    canvas.set_fill_color(Color::rgba(.63f, .63f, .66f, 1));
+    canvas.set_font("Arial", 14);
+    canvas.fill_text(gpuDelayPending_ ? "Requested delay applies at the next host prepare."
+                                     : "Delay is saved with this session.", left, 1160);
     if (saveFailed_) canvas.fill_text("Could not save settings.", left, versionTop - 5);
     canvas.restore();
   }
@@ -292,6 +349,8 @@ private:
   std::string preferencesPath_;
   std::function<void(bool)> applyGateVisibility_;
   std::function<void(bool)> applyInfoBar_;
+  std::function<GpuDelayState()> readGpuDelay_;
+  std::function<void(bool, GpuDelayChoice)> requestGpuDelay_;
   vellum::view::ScrollView* scroll_ = nullptr;
   Content* content_ = nullptr;
   CloseButton* close_ = nullptr;
@@ -304,6 +363,9 @@ private:
   TierButton* lite_ = nullptr;
   TierButton* full_ = nullptr;
   VersionButton* version_ = nullptr;
+  std::array<TierButton*, 4> gpuDelayButtons_{};
+  VersionButton* resetGpuDelay_ = nullptr;
+  bool gpuDelayPending_ = false;
   bool saveFailed_ = false;
 };
 

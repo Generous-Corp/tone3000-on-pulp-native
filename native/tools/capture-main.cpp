@@ -5,6 +5,7 @@
 #include "A2Fixture.hpp"
 
 #include <pulp/format/headless.hpp>
+#include <pulp/gpu_audio/gpu_audio_program.hpp>
 #include <pulp/runtime/trace_session.hpp>
 
 #include <vellum/canvas/skia_canvas.hpp>
@@ -52,13 +53,24 @@ struct MainScreenTestAccess {
       require(gpu.is_enabled() && !screen.gpuRequested_ && screen.gpuText_ == "CPU audio",
               "eligible A2 did not offer GPU while keeping CPU selected");
       checkAction("Use GPU audio · A2 eligible for this setup");
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+      measured.previewA2Measured = true;
+      update(measured);
+      require(gpu.is_enabled() && screen.gpuText_ == "CPU audio",
+              "A passive preview candidate changed the CPU path or disabled the toggle");
+      checkAction("Try experimental A2 GPU");
+#endif
       measured.available = false;
       measured.problem = "Branched rigs use CPU audio";
       update(measured);
       checkAction("GPU audio unavailable");
     }
     gpu.set_hovered(false);
-    for (auto reason : {"host_cell_not_measured", "no_record", "waiting_host_shape", "no_timing_approval",
+    for (auto reason : {"host_cell_not_measured", "no_record",
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+                        "preview_full_not_measured",
+#endif
+                        "waiting_host_shape", "no_timing_approval",
                         "wrong_model_or_slots", "sdk_unavailable"}) {
       Processor::GpuStatus cpu{.cpuStages = 1};
       cpu.noteA2({.tier = a2::SelectedTier{A2Model::Kind::Lite, 0},
@@ -66,11 +78,20 @@ struct MainScreenTestAccess {
       update(cpu);
       require(screen.gpuText_ == "CPU audio · A2" && screen.gpuSummary_ == screen.gpuText_,
               "CPU selection displayed a GPU qualification warning");
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+      require(gpu.is_enabled() && describeGpuStatus(cpu).find(cpu.problem) != std::string::npos,
+              "A2 refusal disabled the selectable toggle or lost the Audio Stats detail");
+#else
       require(!gpu.is_enabled() && describeGpuStatus(cpu).find(cpu.problem) != std::string::npos,
               "A2 status enabled GPU or lost the Audio Stats detail");
+#endif
       gpu.set_hovered(true);
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+      require(screen.faceplateHint_.starts_with("A2") && gpu.access_label() == screen.faceplateHint_,
+#else
       require(screen.faceplateHint_.starts_with("A2 GPU") && gpu.access_label() == screen.faceplateHint_,
-              "disabled GPU control did not explain A2 availability");
+#endif
+              "GPU control did not explain A2 availability");
       const auto refusal = screen.faceplateHint_;
       checkAction(refusal);
       gpu.set_hovered(false);
@@ -86,16 +107,59 @@ struct MainScreenTestAccess {
               "a passive A2 model disabled an eligible A1 sibling");
       checkAction("Use GPU for eligible models");
       mixed.requested = true;
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+      mixed.latencySamples = 1536;
+#else
       mixed.latencySamples = 768;
+#endif
       mixed.gpuStages = 2;
       mixed.activeGpuStages = mixed.fallbackStages = 1;
       mixed.mixedDeliveryHistory = true;
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+      mixed.previewA2Measured = true;
+      mixed.missedGpuBlocks = 12345;
+#endif
       update(mixed);
+      if (canvas.measure_text(screen.gpuSummary_) > 460)
+        std::cerr << "mixed GPU summary width " << canvas.measure_text(screen.gpuSummary_)
+                  << ": " << screen.gpuSummary_ << '\n';
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+      require(screen.gpuSummary_.starts_with("GPU + CPU fallback") &&
+              canvas.measure_text(screen.gpuSummary_) <= 460, "mixed rig clipped the active engine");
+      require(describeGpuStatus(mixed).find("experimental A2 GPU; measured on this Mac") !=
+                  std::string::npos,
+              "full GPU status lost the measured preview identity");
+      t3k::Processor::GpuStatus missed;
+      missed.requested = true;
+      pulp::gpu_audio::GpuAudioStatus transport;
+      transport.selected_engine = pulp::gpu_audio::GpuAudioEngine::Gpu;
+      transport.missed_blocks = 7;
+      transport.terminal_counts[static_cast<std::size_t>(
+          pulp::gpu_audio::GpuAudioTerminalDisposition::LateRejected)] = 2;
+      t3k::GpuNam::Delivery delivery;
+      delivery.gpu_blocks = 1;
+      missed.addGpuStage(transport, delivery);
+      require(missed.missedGpuBlocks == 7 &&
+                  describeGpuStatus(missed).find("Missed GPU blocks 7") != std::string::npos,
+              "status confused missed GPU results with provider deadline decisions");
+      auto delayCpu = cpu;
+      delayCpu.requested = true;
+      delayCpu.problemModel = GpuEligibility::A2;
+      delayCpu.problem = t3k::explainA2Gpu("preview_delay_unavailable").detail;
+      delayCpu.a2Summary = t3k::explainA2Gpu("preview_delay_unavailable").summary;
+      update(delayCpu);
+      require(screen.gpuSummary_.find("try Safer") != std::string::npos,
+              "narrow GPU status lost the delay fallback action");
+#else
       require(screen.gpuSummary_.starts_with("GPU selected + CPU fallback") &&
               canvas.measure_text(screen.gpuSummary_) <= 460, "mixed rig clipped the active engine");
+#endif
       cpu.requested = true;
       update(cpu);
       checkAction(refusal);
+#if !defined(T3K_HAS_A2_PREVIEW_RECORDS) || !T3K_HAS_A2_PREVIEW_RECORDS
+      require(!gpu.is_enabled(), "strict A2 refusal left the faceplate toggle enabled");
+#endif
       require(screen.gpuText_ == describeGpuStatus(cpu) &&
               screen.gpuSummary_ == "CPU audio · GPU preferred · " + std::string(cpu.a2Summary),
               "a saved GPU preference lost its explanation");
@@ -452,10 +516,16 @@ int checkSettings(const std::string& path) {
   bool closed = false;
   bool aboutOpened = false;
   bool showInfoBar = false;
+  t3k::GpuDelayState gpuDelay;
   auto applyGate = [&](bool visible) { showGate = visible; };
   t3k::SettingsScreen settings(path, [&] { closed = true; }, applyGate,
                                PULP_PLUGIN_VERSION, [&] { aboutOpened = true; },
-                               [&](bool show) { showInfoBar = show; });
+                               [&](bool show) { showInfoBar = show; },
+                               [&] { return gpuDelay; },
+                               [&](bool a2, t3k::GpuDelayChoice choice) {
+                                 (a2 ? gpuDelay.a2 : gpuDelay.a1) = choice;
+                                 gpuDelay.pending = true;
+                               });
   settings.set_bounds({0, 0, 1024, 614});
   settings.layout_children_if_needed();
   auto* infoBar = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 88}));
@@ -504,33 +574,47 @@ int checkSettings(const std::string& path) {
   if (!scroll || settings.hit_test({320, 776})) return 1;
   scroll->scroll_by(0, 240, false);
   const float firstOffset = scroll->scroll_y();
-  auto* version = settings.hit_test({320, 776 - firstOffset});
-  if (firstOffset <= 162 || !version || version == &settings) return 1;
-  version->on_mouse_down({24, 12});
-  version->on_mouse_up({24, 12});
-  if (!aboutOpened) return 1;
-
   auto* blockSize = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 627 - firstOffset}));
   auto* blockNormalize = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 702 - firstOffset}));
-  if (!blockSize || !blockNormalize) return 1;
+  if (firstOffset <= 162 || !blockSize || !blockNormalize) return 1;
   blockSize->on_mouse_down({20, 12});
   blockNormalize->on_mouse_down({20, 12});
   reopened.refresh();
   if (!reopened.showsBlockSize() || !reopened.showsBlockNormalize()) return 1;
 
+  scroll->scroll_by(0, 500, false);
+  const float gpuOffset = scroll->scroll_y();
+  auto clickDelay = [&](float top, std::string_view label) {
+    auto* button = dynamic_cast<vellum::view::TextButton*>(settings.hit_test({320, top + 15 - gpuOffset}));
+    if (!button || button->label() != label) return false;
+    button->on_mouse_down({24, 15});
+    button->on_mouse_up({24, 15});
+    return true;
+  };
+  if (gpuOffset < 600 || !clickDelay(893, "A1 Lower · 256 samples") ||
+      !clickDelay(1052, "A2 Lower · 512 samples") ||
+      gpuDelay.a1 != t3k::GpuDelayChoice::lower || gpuDelay.a2 != t3k::GpuDelayChoice::lower ||
+      !gpuDelay.pending || !clickDelay(1117, "Reset to safe") ||
+      gpuDelay.a1 != t3k::GpuDelayChoice::safer || gpuDelay.a2 != t3k::GpuDelayChoice::safer) return 1;
+  auto* version = settings.hit_test({320, 1252 - gpuOffset});
+  if (!version || version == &settings) return 1;
+  version->on_mouse_down({24, 12});
+  version->on_mouse_up({24, 12});
+  if (!aboutOpened) return 1;
+
   settings.set_bounds({0, 0, 1024, 400});
   settings.layout_children_if_needed();
   scroll->scroll_by(0, 300, false);
   const float offset = scroll->scroll_y();
-  if (offset <= 376 || settings.hit_test({320, 776 - offset}) != version) return 1;
+  if (offset <= gpuOffset || settings.hit_test({320, 1252 - offset}) != version) return 1;
   aboutOpened = false;
   version->on_mouse_down({24, 12});
   version->on_mouse_up({24, 12});
   if (!aboutOpened) return 1;
   settings.set_bounds({0, 0, 1024, 614});
   settings.layout_children_if_needed();
-  if (scroll->scroll_y() > 186) return 1;
-  scroll->scroll_by(0, -300, false);
+  if (scroll->scroll_y() > gpuOffset) return 1;
+  scroll->scroll_by(0, -1000, false);
   if (scroll->scroll_y() != 0 || settings.hit_test({320, 776})) return 1;
 
   auto* close = settings.hit_test({714, 42});
@@ -548,8 +632,112 @@ int checkSettings(const std::string& path) {
   unsaved->on_mouse_up({20, 12});
   if (!unsaved->is_on() || !showGate) return 1;
 
-  std::cout << "Settings gate and A2 default persisted; scrolling, version, close and save failure passed.\n";
+  std::cout << "Settings gate, A2 default and GPU delay reset passed; scrolling, version, close and save failure passed.\n";
   return 0;
+}
+
+int checkGpuDelayEditorStress() try {
+  pulp::format::HeadlessHost host([]() -> std::unique_ptr<pulp::format::Processor> {
+    return std::make_unique<t3k::Processor>(std::string{});
+  });
+  auto& rig = static_cast<t3k::Processor&>(*host.processor());
+  rig.loadCatalogAsset(t3k::fixtures::a2SignalBytes(), true, false);
+  host.prepare(48000, 128, 2, 2);
+  std::atomic<bool> editsDone{false};
+  std::atomic<unsigned> callbacks{0};
+  std::exception_ptr audioError;
+  std::thread audio([&] {
+    try {
+      pulp::audio::Buffer<float> input(2, 128), output(2, 128);
+      for (const auto channel : {0, 1})
+        std::fill(input.channel(channel).begin(), input.channel(channel).end(), .04f);
+      const auto in = std::as_const(input).view();
+      auto out = output.view();
+      pulp::format::ProcessContext context;
+      context.sample_rate = 48000;
+      context.num_samples = 128;
+      context.process_mode = pulp::format::ProcessMode::Realtime;
+      context.render_speed_hint = pulp::format::RenderSpeedHint::Realtime;
+      bool audible = false;
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+      while (!editsDone.load(std::memory_order_acquire) || callbacks.load() < 512) {
+        if (std::chrono::steady_clock::now() >= deadline)
+          throw std::runtime_error("Editor stress audio callback timed out");
+        host.process(out, in, context);
+        for (const auto sample : output.channel(0)) {
+          if (!std::isfinite(sample)) throw std::runtime_error("Editor stress rendered NaN");
+          audible |= std::abs(sample) > 1e-6f;
+        }
+        callbacks.fetch_add(1, std::memory_order_release);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      if (!audible) throw std::runtime_error("Editor stress rendered silence");
+    } catch (...) { audioError = std::current_exception(); }
+  });
+  unsigned closed = 0;
+  unsigned delayRequests = 0;
+  std::exception_ptr editError;
+  try {
+    for (unsigned editor = 0; editor < 55; ++editor) {
+      bool closeRequested = false;
+      auto screen = std::make_unique<t3k::SettingsScreen>(
+          std::string{}, [&] { closeRequested = true; }, [](bool) {}, PULP_PLUGIN_VERSION,
+          [] {}, [](bool) {}, [&] { return rig.gpuDelayState(); },
+          [&](bool a2, t3k::GpuDelayChoice choice) {
+            if (!rig.setGpuDelayChoice(a2, choice))
+              throw std::runtime_error("Editor stress rejected a delay request");
+            ++delayRequests;
+          });
+      screen->set_bounds({0, 0, 1024, 614});
+      screen->layout_children_if_needed();
+      auto* gate = dynamic_cast<vellum::view::Toggle*>(screen->hit_test({708, 205}));
+      if (!gate) throw std::runtime_error("Editor stress lost its Settings scroll view");
+      auto* scroll = dynamic_cast<vellum::view::ScrollView*>(gate->parent()->parent());
+      if (!scroll) throw std::runtime_error("Editor stress lost its Settings scroll view");
+      scroll->scroll_by(0, 240, false);
+      scroll->scroll_by(0, 500, false);
+      const auto offset = scroll->scroll_y();
+      const auto click = [&](float top, std::string_view label) {
+        auto* button = dynamic_cast<vellum::view::TextButton*>(screen->hit_test({320, top + 15 - offset}));
+        if (!button || button->label() != label)
+          throw std::runtime_error("Editor stress lost a GPU delay control");
+        button->on_mouse_down({24, 15});
+        button->on_mouse_up({24, 15});
+      };
+      click(893, "A1 Lower · 256 samples");
+      click(1052, "A2 Lower · 512 samples");
+      const auto afterLower = callbacks.load(std::memory_order_acquire);
+      const auto nextCallback = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+      while (callbacks.load(std::memory_order_acquire) == afterLower &&
+             std::chrono::steady_clock::now() < nextCallback)
+        std::this_thread::yield();
+      if (callbacks.load(std::memory_order_acquire) == afterLower)
+        throw std::runtime_error("Editor stayed open without a realtime callback");
+      click(1117, "Reset to safe");
+      scroll->scroll_by(0, -1000, false);
+      screen->layout_children_if_needed();
+      auto* close = screen->hit_test({714, 42});
+      if (!close) throw std::runtime_error("Editor stress lost its close button");
+      close->on_mouse_down({14, 14});
+      close->on_mouse_up({14, 14});
+      if (!closeRequested) throw std::runtime_error("Editor stress did not close Settings");
+      screen.reset();
+      ++closed;
+    }
+  } catch (...) { editError = std::current_exception(); }
+  editsDone.store(true, std::memory_order_release);
+  audio.join();
+  if (audioError) std::rethrow_exception(audioError);
+  if (editError) std::rethrow_exception(editError);
+  if (callbacks.load() < 512 || closed != 55 || delayRequests != 220)
+    throw std::runtime_error("Editor stress missed a delay request, close or callback");
+  host.release();
+  std::cout << "GPU delay editor stress passed: " << delayRequests << " requests, " << closed << " closes, "
+            << callbacks.load() << " realtime callbacks\n";
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << "GPU delay editor stress failed: " << error.what() << '\n';
+  return 1;
 }
 
 int checkBlockOptions() {
@@ -1687,6 +1875,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   if (argc == 3 && std::string_view(argv[1]) == "--check-settings") return checkSettings(argv[2]);
+  if (argc == 2 && std::string_view(argv[1]) == "--check-gpu-delay-editor-stress")
+    return checkGpuDelayEditorStress();
   if (argc == 2 && std::string_view(argv[1]) == "--check-gallery") return checkGallery();
   if (argc == 2 && std::string_view(argv[1]) == "--check-presets") return checkPresetControls();
   if (argc == 2 && std::string_view(argv[1]) == "--check-models") return checkModelNavigation();

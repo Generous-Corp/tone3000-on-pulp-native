@@ -1,0 +1,36 @@
+# TONE3000 0.0.5 preview GPU audio
+
+TONE3000 starts on the CPU. The main-screen GPU toggle explicitly requests GPU
+audio. A1 WaveNet needs no A2 calibration. A2 uses only original calibration
+records measured with Pulp SDK 1.333.0 on the named Mac and macOS build; the SDK
+decides whether the current sample rate, buffer size, tier and delay can run.
+When it refuses, the CPU plays and the status line gives the reason. Turning
+the GPU toggle off returns to the CPU path.
+
+The preview bundles these three real records:
+
+| Mac | macOS build | A2 tiers with a record |
+| --- | --- | --- |
+| M3 Ultra (Mac15,14) | 26C91 | Lite and Full |
+| M5 Max (Mac17,7) | 26C62 | Lite |
+
+Only buffer settings admitted by the SDK on those exact systems can use A2 GPU
+audio. M5 Max A2 Full plays on the CPU because it has no bundled Full record.
+Other Macs play A2 on the CPU. A macOS update changes the build identity and
+turns A2 GPU off until that Mac and build have been measured again.
+
+Settings has an **Experimental GPU** delay group. A1 offers Safer (384 samples)
+and Lower (256); A2 Lite and Full offer Safer (768) and Lower (512). Safer is
+the default. **Reset to safe** restores both defaults. A request is saved with
+the session and applies when the host next prepares audio after a stop or edit.
+The playing latency changes with the prepared path. A rejected Lower request
+stays selected, plays on the CPU, and suggests Safer; TONE3000 does not change
+the choice silently. The status line reports the actual CPU or GPU path, delay
+in samples and milliseconds, and missed GPU blocks. The latter counts callbacks
+that played without their GPU result; it is not a calibration deadline count.
+
+The preview path reserves 25% of each nominal callback gap for scheduling
+jitter. The SDK additionally applies its GPU service reserve and decides each
+cell using the bundled record. Preview admission does not create a qualified
+calibration or timing approval. The strict qualification path retains its
+separate compiled approvals and checks.

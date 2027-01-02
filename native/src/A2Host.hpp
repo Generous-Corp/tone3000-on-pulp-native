@@ -10,6 +10,9 @@
 #if T3K_HAS_A2_PROVIDER_API
 #include "A2CalibrationResources.hpp"
 #include "A2GpuLease.hpp"
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+#include "A2PreviewRecords.hpp"
+#endif
 #if defined(T3K_HAS_A2_CALIBRATION_APPROVALS) && T3K_HAS_A2_CALIBRATION_APPROVALS
 #include "A2CalibrationApprovals.hpp"
 #endif
@@ -57,12 +60,28 @@ inline constexpr std::span<const MeasuredTimingApproval> measuredTimingApprovals
   return {};
 #endif
 }
+
+inline std::string_view previewDigest(std::string_view recordId) noexcept {
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  for (const auto& record : a2PreviewRecords)
+    if (record.recordId == recordId) return record.sha256;
+#else
+  (void)recordId;
+#endif
+  return {};
+}
+
+constexpr bool mayReadPreviewRecord(bool explicitOptIn, bool hasModelBytes) noexcept {
+  // A model-free probe cannot create a provider. Model bytes require consent.
+  return explicitOptIn || !hasModelBytes;
+}
 #endif
 
 struct StageStatus {
   std::optional<SelectedTier> tier;
   std::string_view reason;
   A2GpuExplanation explanation;
+  bool previewMeasured = false; // Real record; not a qualified timing approval.
   bool eligible = false;
   bool providerActive = false;
   EarlyCallback earlyCallback{};
@@ -166,7 +185,8 @@ public:
 
   std::unique_ptr<GpuNam> prepare(double rate, int frames, float modelSize, nam::DSP& cpu,
                                   std::span<const uint8_t> requestedModel,
-                                  A2RuntimeConfig runtime, NamShadowObserver* observer) {
+                                  A2RuntimeConfig runtime, NamShadowObserver* observer,
+                                  bool explicitPreviewOptIn = false) {
     using namespace pulp::gpu_audio;
     // Standalone prepare may follow a stopped schedule. Preserve only
     // the selected tier, never a lease, refusal or stop from the old node.
@@ -184,12 +204,22 @@ public:
     if (const auto held = priorFailure(id); held != TimingSelectionReason::selected)
       return refuse(timingSelectionReasonName(held));
     const auto approved = approvedDigest(id);
-    if (id.empty() || approved.empty()) return refuse("no_record");
+    // A record may inform a passive, model-free availability probe while the
+    // toggle is off. Only the explicit request can reach provider creation.
+    const auto preview = mayReadPreviewRecord(explicitPreviewOptIn, !requestedModel.empty())
+        ? previewDigest(id) : std::string_view{};
+    const auto expectedDigest = !approved.empty() ? approved : preview;
+    if (id.empty() || expectedDigest.empty()) {
+      const bool liteMeasuredHere = mayReadPreviewRecord(explicitPreviewOptIn, !requestedModel.empty()) &&
+          kind == A2CalibrationKind::Full &&
+          !previewDigest(currentA2RecordId(A2CalibrationKind::Lite)).empty();
+      return refuse(liteMeasuredHere ? "preview_full_not_measured" : "no_record");
+    }
     const auto record = loadA2CalibrationResource(kind);
     if (record.status == A2CalibrationResourceStatus::Absent) return refuse("no_record");
     if (record.status != A2CalibrationResourceStatus::Loaded || record.recordId != id ||
         pulp::runtime::sha256_hex(reinterpret_cast<const std::uint8_t*>(record.bytes.data()),
-                                  record.bytes.size()) != approved)
+                                  record.bytes.size()) != expectedDigest)
       return refuse("unreadable_record");
     const auto calibration = read_gpu_a2_calibration(record.bytes);
     if (calibration.refusal != GpuA2Refusal::None)
@@ -197,14 +227,26 @@ public:
     if (!calibration.calibration) return refuse("unreadable_record");
     // Both CPU opt-in and GPU preparation require the same approved bytes,
     // tier kind and measured schedule. No model bytes are needed for selection.
-    const std::string_view tierId = kind == A2CalibrationKind::Lite ? "lite" : "full";
-    const auto selected = selectApprovedTiming(measuredTimingApprovals(), id, approved, tierId,
-                                               rate, prepared.host_block_frames, runtime.lead);
-    if (!selected) return refuse(timingSelectionReasonName(selected.reason));
     GpuA2HostSetup setup{};
-    if (!selected.timing.applyTo(setup)) return refuse("no_callback_timing");
+    PreparedCallbackTiming timing{};
+    if (!approved.empty()) {
+      const std::string_view tierId = kind == A2CalibrationKind::Lite ? "lite" : "full";
+      const auto selected = selectApprovedTiming(measuredTimingApprovals(), id, approved, tierId,
+                                                 rate, prepared.host_block_frames, runtime.lead);
+      if (!selected) return refuse(timingSelectionReasonName(selected.reason));
+      timing = selected.timing;
+    } else {
+      // Preview uses only a real SDK record. Reserve 25% of both nominal host
+      // callback gaps for scheduler jitter; the SDK adds its own 20% GPU
+      // service reserve and decides each exact cell at the selected lead.
+      timing = prepared;
+      timing.steady_callback_gap_ns = timing.steady_callback_gap_ns * 3 / 4;
+      timing.min_callback_gap_ns = timing.min_callback_gap_ns * 3 / 4;
+      status_.previewMeasured = true;
+    }
+    if (!timing.applyTo(setup)) return refuse("no_callback_timing");
     setup.instances = A2GpuLease::capacity;
-    schedule_ = CallbackSchedule(selected.timing);
+    schedule_ = CallbackSchedule(timing);
     if (requestedModel.empty()) {
       // The provider alone decides admission after opt-in.
       status_.eligible = true;
@@ -220,7 +262,10 @@ public:
     std::string_view problem;
     auto node = GpuNam::createA2(requestedModel, modelSize, cpu, setup, calibration,
                                  runtime, problem, refusal, observer);
-    if (!node) return refuse(gpu_a2_refusal_name(refusal));
+    if (!node) return refuse(status_.previewMeasured && runtime.lead < a2LeadBlocks &&
+                             (refusal == GpuA2Refusal::DeadlineTooTight ||
+                              refusal == GpuA2Refusal::FailedCell)
+                             ? "preview_delay_unavailable" : gpu_a2_refusal_name(refusal));
     // Retain exactly the identifier whose bytes passed the approval check.
     admissionId_ = std::move(id);
     lease_ = std::move(lease);

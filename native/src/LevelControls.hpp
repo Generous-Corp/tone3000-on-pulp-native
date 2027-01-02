@@ -408,8 +408,19 @@ public:
         [this](bool show) {
           showGate_ = show;
           updateGateVisibility();
-        }, PULP_PLUGIN_VERSION, [this] { showAbout(true); },
-        [this](bool show) { main_->setInfoBarVisible(show); });
+        },
+#if defined(T3K_PREVIEW_TEST_COMMIT)
+        "0.0.5 preview test " T3K_PREVIEW_TEST_COMMIT,
+#else
+        PULP_PLUGIN_VERSION,
+#endif
+        [this] { showAbout(true); },
+        [this](bool show) { main_->setInfoBarVisible(show); },
+        [this] { return processor_.gpuDelayState(); },
+        [this](bool a2, GpuDelayChoice choice) {
+          processor_.setGpuDelayChoice(a2, choice);
+          updateMainGpuStatus(processor_.gpuStatus());
+        });
     settings_ = settings.get();
     updatePitchVisibility();
     settings_->set_visible(false);
@@ -1610,18 +1621,33 @@ private:
     if (reason == "host_cell_not_measured") return "A2 GPU unavailable at this rate or buffer size";
     if (reason == "waiting_host_shape") return "A2 GPU waiting for a steady buffer size";
     if (reason == "no_record") return "A2 GPU unavailable on this Mac";
+    if (reason == "preview_full_not_measured") return "A2 Full GPU not measured on this Mac";
     if (reason == "no_timing_approval") return "A2 GPU timing unavailable";
     if (reason == "wrong_model_or_slots") return "A2 GPU unavailable for this model or setup";
     return {};
   }
 
   void updateMainGpuStatus(const Processor::GpuStatus& status) {
+    if (settings_ && settings_->visible()) settings_->refreshGpuDelayState();
     gpu_->set_on(status.requested);
-    gpu_->set_enabled(status.available || status.requested);
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+    // A failed preview A2 cell still needs an operable toggle: the user can
+    // request GPU, hear the CPU path, and read the refusal in the status line.
+    const bool selectable = status.available || status.requested || status.cpuStages || status.gpuStages;
+    const bool faceplateSelectable = selectable;
+#else
+    const bool selectable = status.available || status.requested;
+    const bool faceplateSelectable = status.available;
+#endif
+    gpu_->set_enabled(selectable);
     // Availability can come from an A1 sibling even when A2 was refused.
     std::string_view action = "GPU audio unavailable";
     if (status.available) {
-      if (!status.a2Refusal.empty() || status.problemModel == GpuEligibility::A2)
+      if (previewGpuStatusText && !status.requested && status.previewA2Measured &&
+          status.a2Refusal.empty() && !status.gpuStages &&
+          status.gpuEligibleStages == status.a2LiteStages + status.a2FullStages)
+        action = "Try experimental A2 GPU";
+      else if (!status.a2Refusal.empty() || status.problemModel == GpuEligibility::A2)
         action = "Use GPU for eligible models";
       else if (status.a2LiteStages || status.a2FullStages)
         action = "Use GPU audio · A2 eligible for this setup";
@@ -1640,13 +1666,13 @@ private:
       if (!hint.empty()) {
         if (!status.available) action = hint;
         if (!status.requested) {
-          main_->setGpuPreference(false, "CPU audio · A2", "CPU audio · A2", status.available, action);
+          main_->setGpuPreference(false, "CPU audio · A2", "CPU audio · A2", faceplateSelectable, action);
           return;
         }
       }
     }
     main_->setGpuPreference(status.requested, describeGpuStatus(status),
-                            describeGpuStatus(status, GpuStatusDetail::Summary), status.available, action);
+                            describeGpuStatus(status, GpuStatusDetail::Summary), faceplateSelectable, action);
   }
 
   void showGpuStatus() {

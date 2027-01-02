@@ -3,6 +3,15 @@
 #if defined(T3K_HAS_A2_MEASURED_TIMING_APPROVALS)
 #include T3K_A2_MEASURED_TIMING_HEADER
 #endif
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+#if (defined(T3K_HAS_A2_CALIBRATION_APPROVALS) && T3K_HAS_A2_CALIBRATION_APPROVALS) || \
+    (defined(T3K_HAS_A2_MEASURED_TIMING_APPROVALS) && T3K_HAS_A2_MEASURED_TIMING_APPROVALS)
+#error "Preview records cannot be compiled with qualified A2 approvals"
+#endif
+#include "A2PreviewIdentity.hpp"
+extern "C" __attribute__((used, retain, section("__DATA_CONST,__t3k_a2_preview")))
+const char tone3000_a2_preview_identity[] = T3K_A2_PREVIEW_IDENTITY_JSON;
+#endif
 #include <pulp/gpu_audio/gpu_audio_availability.hpp>
 
 #include <pulp/state/properties_file.hpp>
@@ -41,6 +50,7 @@ constexpr auto namesOverhead = blockNamesTag.size() + sizeof(uint32_t) +
     Processor::maxBlocks * (8 * sizeof(uint32_t) + 3 * blockNameLimit + artworkUrlLimit);
 constexpr std::array<uint8_t, 4> gpuStateTag{'T', '3', 'G', '1'};
 constexpr std::array<uint8_t, 4> cpuStateTag{'T', '3', 'G', '0'};
+constexpr std::array<uint8_t, 4> gpuDelayStateTag{'T', '3', 'D', '1'};
 constexpr std::array<uint8_t, 4> stateTag{'T', '3', 'R', '1'};
 constexpr std::array<uint8_t, 4> oldChainTag{'T', '3', 'R', '2'};
 constexpr std::array<uint8_t, 4> trimChainTag{'T', '3', 'R', '3'};
@@ -406,10 +416,14 @@ bool Processor::retryA2(const std::bitset<maxBlocks>& pending, a2::ObservedBlock
       accountA2LateStops();
       if (a2LateStops_ >= a2LateLimit || gpuProtection_.dropouts.load(std::memory_order_relaxed)) return true;
       if (stale()) return false;
+      auto runtime = a2::providerConfig;
+      runtime.lead = gpuLeadBlocks(true, rigPrepared_ ? preparedA2Delay_ : next->a2Delay);
       asset->stage.prepare(ChainRate::processingRate(rigRate_), rigFrames_, block.settings.modelSize,
-                           *asset->bytes, rigRate_, a2::providerConfig, false, block.a2Delay,
+                           *asset->bytes, rigRate_, runtime, false, block.a2Delay,
                            observeHost_ ? a2::ObservedBlock::frames(shape) : rigFrames_,
-                           observeHost_ ? &block.a2Cells : nullptr);
+                           observeHost_ ? &block.a2Cells : nullptr,
+                           gpuLeadBlocks(false, rigPrepared_ ? preparedA1Delay_ : next->a1Delay),
+                           next->gpuRequested);
       if (!asset->stage.a2Prepared()) {
         // A reader may have entered while the provider was starting.
         // Keep the original DSP and its running delay intact. Only the
@@ -759,7 +773,8 @@ void Processor::cancelA2Capture() {
 
 Processor::GpuStatus Processor::gpuStatus() const {
   std::lock_guard lock(rigMutex_);
-  GpuStatus status{.requested = rig_->gpuRequested, .latencySamples = gpuHostLatency()};
+  GpuStatus status{.requested = rig_->gpuRequested, .latencySamples = gpuHostLatency(),
+                   .sampleRate = rigRate_};
   bool bypassedEligible = false;
   for (std::size_t index = 0; index < rig_->blocks.size(); ++index) {
     const auto& block = rig_->blocks[index];
@@ -863,6 +878,28 @@ void Processor::setGpuRequested(bool requested) {
   flag_state_dirty();
 }
 
+bool Processor::setGpuDelayChoice(bool a2, GpuDelayChoice choice) {
+  if (!validGpuDelayChoice(a2, choice)) return false;
+  std::lock_guard lock(rigMutex_);
+  const auto current = a2 ? rig_->a2Delay : rig_->a1Delay;
+  if (current == choice) return true;
+  // A request is session state, not an audio edit. Reuse the playing stages
+  // until the host stops and prepares again; the writer sees an immutable rig.
+  auto next = std::make_unique<Rig>(*rig_);
+  (a2 ? next->a2Delay : next->a1Delay) = choice;
+  next->legacyCpuState = false;
+  exchangeRig(std::move(next));
+  flag_state_dirty();
+  return true;
+}
+
+GpuDelayState Processor::gpuDelayState() const {
+  std::lock_guard lock(rigMutex_);
+  return {.a1 = rig_->a1Delay, .a2 = rig_->a2Delay,
+          .pending = rigPrepared_ && (rig_->a1Delay != preparedA1Delay_ ||
+                                      rig_->a2Delay != preparedA2Delay_)};
+}
+
 void Processor::prepareBlock(const Rig& owner, Block& block, bool gpuRequested, const Block* previous,
                              bool waitForShape) {
   block.a2RetryFailure = {};
@@ -895,6 +932,10 @@ void Processor::prepareBlock(const Rig& owner, Block& block, bool gpuRequested, 
     }
   }
   if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
+    const auto a1Choice = rigPrepared_ ? preparedA1Delay_ : owner.a1Delay;
+    const auto a2Choice = rigPrepared_ ? preparedA2Delay_ : owner.a2Delay;
+    auto runtime = a2::providerConfig;
+    runtime.lead = gpuLeadBlocks(true, a2Choice);
     auto gpuModel = gpuRequested && supportsGpuHostRate(rigRate_)
         ? std::span<const uint8_t>(*(*model)->bytes) : std::span<const uint8_t>{};
     if (observeHost_ && !gpuModel.empty() && block.isA2()) {
@@ -907,9 +948,10 @@ void Processor::prepareBlock(const Rig& owner, Block& block, bool gpuRequested, 
     if (atLimit && !block.a2Delay) gpuModel = {};
     (*model)->a2LateCounted = (*model)->a2Settled = false;
     (*model)->stage.prepare(rate, rigFrames_, block.settings.modelSize, gpuModel, rigRate_,
-                            a2::providerConfig, gpuProtection_.dropouts.load(std::memory_order_relaxed) != 0,
+                            runtime, gpuProtection_.dropouts.load(std::memory_order_relaxed) != 0,
                             block.a2Delay, observeHost_ ? a2::ObservedBlock::frames(block.a2Observation) : rigFrames_,
-                            observeHost_ ? &block.a2Cells : nullptr);
+                            observeHost_ ? &block.a2Cells : nullptr, gpuLeadBlocks(false, a1Choice),
+                            owner.gpuRequested);
     block.a2Delay = (*model)->stage.gpuEligibility() == GpuEligibility::A2 &&
                     (*model)->stage.latencySamples() > 0;
     // A fresh delay would suppress whole renders on retained downstream
@@ -1014,10 +1056,13 @@ void Processor::prepareRig(double rate, int frames, int conversionLatency) {
   reclaimRetired(false);
   a2LateStops_ = 0;
   rig_->a2AtLimit = false;
+  rigPrepared_ = false;
   // A fresh host preparation has no playing positions to preserve.
   for (auto& block : rig_->blocks) block.a2Delay = false;
   for (auto& block : rig_->blocks)
     prepareBlock(*rig_, block, rig_->gpuRequested && !rig_->route);
+  preparedA1Delay_ = rig_->a1Delay;
+  preparedA2Delay_ = rig_->a2Delay;
   rig_->updateGpuDelay();
   rigPrepared_ = true;
   scheduleA2Observation();
@@ -1156,6 +1201,8 @@ void Processor::clearBlocks() {
   auto empty = std::make_unique<Rig>();
   empty->gpuRequested = rig_->gpuRequested;
   empty->legacyCpuState = rig_->legacyCpuState;
+  empty->a1Delay = rig_->a1Delay;
+  empty->a2Delay = rig_->a2Delay;
   publishRig(std::move(empty), RigChange::edit);
   flag_state_dirty();
 }
@@ -1382,6 +1429,8 @@ bool Processor::stepHistory(bool redo) {
   const bool hasDelayMap = snapshot.hasA2DelayMap && !next->a2AtLimit;
   next->gpuRequested = rig_->gpuRequested;
   next->legacyCpuState = rig_->legacyCpuState;
+  next->a1Delay = rig_->a1Delay;
+  next->a2Delay = rig_->a2Delay;
   next->route = snapshot.route;
   next->mergeOffset = snapshot.mergeOffset;
   next->pan = snapshot.pan;
@@ -1757,7 +1806,7 @@ PresetValues Processor::loadPreset(const std::filesystem::path& file) {
   constexpr auto currentOverhead = payloadOverhead + controls.size() * sizeof(uint32_t);
   constexpr auto oldOverhead = payloadOverhead + 2 * sizeof(uint32_t);
   const auto bytes = readAsset(file, rigLimit + currentOverhead + 2 * sizeof(uint32_t) +
-      maxBlocks * (blockOverhead + 1) + gpuStateTag.size() + namesOverhead);
+      maxBlocks * (blockOverhead + 1) + gpuStateTag.size() + gpuDelayStateTag.size() + 2 + namesOverhead);
   const bool old = bytes.size() >= oldOverhead &&
       std::equal(oldPresetTag.begin(), oldPresetTag.end(), bytes.begin());
   constexpr auto gateControlCount = 7;
@@ -1802,6 +1851,11 @@ std::vector<uint8_t> Processor::serialize_plugin_state() const {
   if (!rig_->legacyCpuState) {
     const auto& preference = rig_->gpuRequested ? gpuStateTag : cpuStateTag;
     state.insert(state.end(), preference.begin(), preference.end());
+    if (rig_->a1Delay != GpuDelayChoice::safer || rig_->a2Delay != GpuDelayChoice::safer) {
+      state.insert(state.end(), gpuDelayStateTag.begin(), gpuDelayStateTag.end());
+      state.push_back(static_cast<uint8_t>(rig_->a1Delay));
+      state.push_back(static_cast<uint8_t>(rig_->a2Delay));
+    }
   }
   const bool hasArtwork = std::any_of(rig_->blocks.begin(), rig_->blocks.end(),
       [](const Block& block) { return !block.names.artwork.empty(); });
@@ -1909,6 +1963,17 @@ bool Processor::restoreRigState(std::span<const uint8_t> bytes, RigChange change
     if (!rig->legacyCpuState) {
       bytes = bytes.subspan(gpuStateTag.size());
       if (bytes.empty()) return false;
+      if (bytes.size() >= gpuDelayStateTag.size() &&
+          std::equal(gpuDelayStateTag.begin(), gpuDelayStateTag.end(), bytes.begin())) {
+        if (bytes.size() < gpuDelayStateTag.size() + 2) return false;
+        bytes = bytes.subspan(gpuDelayStateTag.size());
+        rig->a1Delay = static_cast<GpuDelayChoice>(bytes[0]);
+        rig->a2Delay = static_cast<GpuDelayChoice>(bytes[1]);
+        if (!validGpuDelayChoice(false, rig->a1Delay) ||
+            !validGpuDelayChoice(true, rig->a2Delay)) return false;
+        bytes = bytes.subspan(2);
+        if (bytes.empty()) return false;
+      }
     }
     std::optional<std::vector<BlockNames>> savedNames;
     const bool hasTally = bytes.size() >= blockModelTallyTag.size() &&

@@ -61,7 +61,8 @@ struct NamStageTestAccess {
   static std::unique_ptr<GpuNam> createA1(const std::vector<std::uint8_t>& bytes, nam::DSP& cpu, bool run,
                                           A2Worker::Policy policy) {
     std::string_view problem;
-    auto node = GpuNam::create(bytes, cpu, problem, GpuNam::ShadowPolicy::Worker, run, nullptr, false, policy);
+    auto node = GpuNam::create(bytes, cpu, problem, GpuNam::ShadowPolicy::Worker, run, nullptr,
+                               false, GpuNam::latency / GpuNam::blockSize - 1, policy);
     if (!node || !problem.empty()) throw std::runtime_error("create refused a running provider");
     return node;
   }

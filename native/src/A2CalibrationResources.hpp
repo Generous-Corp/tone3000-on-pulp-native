@@ -4,6 +4,10 @@
 #include <string>
 #include <vector>
 
+#if defined(T3K_TEST_A2_PREVIEW_AUDIT) && T3K_TEST_A2_PREVIEW_AUDIT
+#include <atomic>
+#endif
+
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #endif
@@ -28,6 +32,14 @@
 #endif
 
 namespace t3k {
+
+#if defined(T3K_TEST_A2_PREVIEW_AUDIT) && T3K_TEST_A2_PREVIEW_AUDIT
+namespace a2_preview_test_audit {
+inline thread_local bool audioCallback = false;
+inline std::atomic<unsigned> recordReads{0};
+inline std::atomic<unsigned> audioRecordReads{0};
+}
+#endif
 
 enum class A2CalibrationKind { Lite, Full };
 enum class A2CalibrationResourceStatus { Loaded, Absent, Unreadable };
@@ -305,6 +317,11 @@ static inline std::string currentA2RecordId(A2CalibrationKind kind) {
 // canonical location. Unreadable also covers invalid identity and unsupported
 // platforms. Only Loaded has bytes. The caller owns parsing and qualification.
 static inline A2CalibrationResource loadA2CalibrationResource(A2CalibrationKind kind) noexcept {
+#if defined(T3K_TEST_A2_PREVIEW_AUDIT) && T3K_TEST_A2_PREVIEW_AUDIT
+  a2_preview_test_audit::recordReads.fetch_add(1, std::memory_order_relaxed);
+  if (a2_preview_test_audit::audioCallback)
+    a2_preview_test_audit::audioRecordReads.fetch_add(1, std::memory_order_relaxed);
+#endif
 #if defined(__APPLE__) && TARGET_OS_OSX
   namespace detail = a2_calibration_detail;
   Dl_info image{};
