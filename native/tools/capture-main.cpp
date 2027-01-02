@@ -193,6 +193,69 @@ struct MainScreenTestAccess {
 };
 
 struct LevelControlsTestAccess {
+  static void checkStaleCatalogGeneration(LevelControls& editor, Processor& processor,
+                                          const std::vector<uint8_t>& bytes) {
+    editor.addCatalogView();
+    editor.catalogPurpose_ = LevelControls::CatalogPurpose::browse;
+    editor.catalogReplace_.reset();
+    editor.selected_ = 0;
+    editor.main_->set_visible(true);
+    const auto restore = [&](bool preset) {
+      if (!preset) {
+        if (!processor.deserialize_plugin_state(processor.serialize_plugin_state()))
+          throw std::runtime_error("Catalog host restore fixture was refused");
+      } else {
+        const auto path = std::filesystem::temp_directory_path() /
+            ("tone3000-catalog-generation-" + std::to_string(
+                std::chrono::steady_clock::now().time_since_epoch().count()) + ".tonepreset");
+        processor.savePreset(path);
+        try { processor.loadPreset(path); }
+        catch (...) { std::filesystem::remove(path); throw; }
+        std::filesystem::remove(path);
+      }
+    };
+    for (const bool preset : {false, true}) {
+      const auto generation = processor.restoreGeneration();
+      auto pending = std::make_shared<LevelControls::CatalogDownload>();
+      pending->tone.title = "Old browse request";
+      pending->tone.id = 42;
+      pending->tone.format = "nam";
+      pending->asset.bytes = bytes;
+      pending->restoreGeneration = generation;
+      editor.catalogDownload_ = std::move(pending);
+      editor.catalogJob_ = catalogJobs().submit({}, [](auto&) {});
+      editor.catalogJob_.wait();
+      restore(preset);
+      const auto state = processor.serialize_plugin_state();
+      if (processor.restoreGeneration() == generation || !editor.finishCatalogDownload() ||
+          processor.serialize_plugin_state() != state ||
+          editor.catalogStatus_->text() != "The catalog request predates the restored session")
+        throw std::runtime_error("A pre-restore browse completion installed over the restored model");
+      CatalogTone queued;
+      queued.title = "Old queued browse card";
+      queued.id = 43;
+      queued.format = "nam";
+      editor.downloadCatalogModel(queued, generation);
+      if (editor.pendingCatalogTone_ || editor.catalogDownload_)
+        throw std::runtime_error("A pre-restore browse card started another download");
+
+      bool resumed = false;
+      const auto deferredGeneration = processor.restoreGeneration();
+      editor.deferCatalogModelAction([&] {
+        resumed = true;
+        auto fresh = processor.catalogReplaceTarget(0);
+        processor.loadCatalogAsset(bytes, true, false, fresh,
+                                   {.model = "Deferred model step"}, processor.restoreGeneration());
+      }, deferredGeneration);
+      restore(preset);
+      const auto after = processor.serialize_plugin_state();
+      if (!editor.afterRestore_) throw std::runtime_error("Deferred model step lost its completion");
+      std::exchange(editor.afterRestore_, {})();
+      if (resumed || processor.serialize_plugin_state() != after)
+        throw std::runtime_error("A deferred model step reacquired a target after restore");
+    }
+  }
+
   static void checkSettingsEscape(LevelControls& editor, LevelControls& other) {
     using namespace vellum::view;
     const auto require = [](bool ok, const char* why) {
@@ -1420,6 +1483,28 @@ int checkEditorCatalogNavigation() try {
   return 1;
 }
 
+int checkEditorCatalogGeneration() try {
+  const auto factory = []() -> std::unique_ptr<pulp::format::Processor> {
+    return std::make_unique<t3k::Processor>(std::string{});
+  };
+  pulp::format::HeadlessHost host(factory);
+  auto& processor = static_cast<t3k::Processor&>(*host.processor());
+  const auto bytes = t3k::fixtures::a2SignalBytes();
+  processor.loadCatalogAsset(bytes, true, false, {}, {.tone = "Restored tone", .toneId = 42});
+  pulp::format::StateStoreParamPort port(processor.state());
+  pulp::vellum::ParamPortModel params(port);
+  CaptureEditorContext context(port);
+  pulp::vellum::EditorEnv env(context, params);
+  t3k::LevelControls editor(env, processor, t3k::LevelControls::Context::offlineTierTest);
+  editor.set_bounds({0, 0, 1024, 614});
+  t3k::LevelControlsTestAccess::checkStaleCatalogGeneration(editor, processor, bytes);
+  std::cout << "Browse completion and deferred model step rejected stale host and preset generations.\n";
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
+}
+
 int checkGallery() {
   std::optional<std::size_t> selected;
   t3k::ChainGallery gallery([&](std::size_t index) { selected = index; });
@@ -1902,6 +1987,8 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--check-block-options") return checkBlockOptions();
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-catalog-navigation")
     return checkEditorCatalogNavigation();
+  if (argc == 2 && std::string_view(argv[1]) == "--check-editor-catalog-generation")
+    return checkEditorCatalogGeneration();
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-spread") return checkEditorSpread();
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-restore-tier-actions")
     return checkEditorTierActions(TierCheck::restore);

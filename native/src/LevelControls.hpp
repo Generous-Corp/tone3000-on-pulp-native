@@ -536,8 +536,16 @@ public:
     if (afterRestore_ && !catalogAuth_.refreshing()) std::exchange(afterRestore_, {})();
     if (pendingCatalogTone_ && (catalogAuth_.signedIn() || !catalogAuth_.refreshing())) {
       const auto tone = std::exchange(pendingCatalogTone_, {});
-      downloadCatalogModel(*tone);
+      if (pendingCatalogToneGeneration_ == processor_.restoreGeneration())
+        downloadCatalogModel(*tone, pendingCatalogToneGeneration_);
     }
+    if (finishCatalogDownload()) return;
+    if (!catalogResult_ || !catalogJob_.is_finished()) return;
+    applyCatalogResult(std::exchange(catalogResult_, {}));
+  }
+
+private:
+  bool finishCatalogDownload() {
     if (catalogDownload_ && catalogJob_.is_finished()) {
       auto download = std::exchange(catalogDownload_, {});
       setCatalogPicking({});
@@ -545,7 +553,7 @@ public:
       if (!download->asset.error.empty()) {
         catalogStatus_->set_visible(true);
         catalogStatus_->set_text(download->asset.error);
-        return;
+        return true;
       }
       try {
         const auto& tone = download->tone;
@@ -554,7 +562,8 @@ public:
                                     {tone.title, download->model.title, tone.artwork, tone.id,
                                      download->model.id, 1, download->hasOtherModels, tone.gear,
                                      download->model.modelPosition, download->model.modelCount > 0
-                                         ? download->model.modelCount : tone.modelCount});
+                                         ? download->model.modelCount : tone.modelCount},
+                                    download->restoreGeneration);
         shareToneId_ = tone.id;
         shareToneUrl_ = tone.url;
         const bool replaced = catalogReplace_.has_value();
@@ -573,13 +582,10 @@ public:
         catalogStatus_->set_visible(true);
         catalogStatus_->set_text(error.what());
       }
-      return;
+      return true;
     }
-    if (!catalogResult_ || !catalogJob_.is_finished()) return;
-    applyCatalogResult(std::exchange(catalogResult_, {}));
+    return false;
   }
-
-private:
   void applyCatalogResult(std::shared_ptr<CatalogResult> result) {
     if (result->needsSignIn) refreshCatalogAuth();
     vellum::view::View* gridRow = nullptr;
@@ -600,6 +606,7 @@ private:
           // the user has to sign in.
           if constexpr (!CatalogSignIn::clientId.empty()) {
             pendingCatalogTone_ = tone;
+            pendingCatalogToneGeneration_ = processor_.restoreGeneration();
           } else {
             catalogStatus_->set_visible(true);
             catalogStatus_->set_text("Sign-in is unavailable in this build");
@@ -1176,23 +1183,26 @@ private:
     CatalogAsset asset;
     bool hasOtherModels = false;
     bool append = false;
+    uint64_t restoreGeneration = 0;
   };
 
   void setCatalogPicking(std::optional<int> id) {
     for (auto* card : catalogCards_) card->setPicking(id);
   }
 
-  void downloadCatalogModel(const CatalogTone& tone) {
+  void downloadCatalogModel(const CatalogTone& tone, uint64_t requestGeneration) {
+    if (requestGeneration != processor_.restoreGeneration()) return;
     if (catalogDownload_) return;
     refreshCatalogAuth(CatalogActivity::catalogAction);
     if (!catalogAuth_.signedIn()) {
-      queueCatalogToneForSignIn(tone);
+      queueCatalogToneForSignIn(tone, requestGeneration);
       return;
     }
     cancelCatalogRequest();
     auto download = std::make_shared<CatalogDownload>();
     download->tone = tone;
     download->append = catalogPurpose_ == CatalogPurpose::append;
+    download->restoreGeneration = requestGeneration;
     catalogStatus_->set_visible(false);
     setCatalogPicking(tone.id);
     catalogDownload_ = download;
@@ -1217,7 +1227,8 @@ private:
     });
   }
 
-  void queueCatalogToneForSignIn(const CatalogTone& tone) {
+  void queueCatalogToneForSignIn(const CatalogTone& tone,
+                                 std::optional<uint64_t> requestGeneration = {}) {
     if (catalogAuth_.hasAccount() && !catalogAuth_.refreshing()) {
       // A retained account that could not be restored must be repaired or
       // signed out explicitly. Do not keep retrying a catalog card every idle
@@ -1230,6 +1241,7 @@ private:
     // Without this assignment a failed saved-account restore consumes the
     // pending tone before the device-code flow can finish.
     pendingCatalogTone_ = tone;
+    pendingCatalogToneGeneration_ = requestGeneration.value_or(processor_.restoreGeneration());
     if (!catalogAuth_.refreshing() && (!signIn_ || !signIn_->visible())) beginCatalogSignIn();
   }
 
@@ -1319,15 +1331,22 @@ private:
             .gear = names.gear, .artwork = names.artwork, .modelCount = names.modelCount};
   }
 
-  // `action` runs again after a restore, if the same tone is still selected.
+  // Resume after saved-account lookup only while the host/preset state that
+  // requested this action is still current.
+  void deferCatalogModelAction(std::function<void()> action, uint64_t requestGeneration) {
+    afterRestore_ = [this, action = std::move(action), block = selected_,
+                     tone = processor_.blockNames(selected_).toneId, requestGeneration] {
+      if (processor_.restoreGeneration() == requestGeneration && main_->visible() &&
+          selected_ == block && processor_.blockNames(selected_).toneId == tone) action();
+    };
+  }
+
   bool canChangeCatalogModel(std::function<void()> action) {
+    const auto requestGeneration = processor_.restoreGeneration();
     refreshCatalogAuth(CatalogActivity::catalogAction);
     if (catalogAuth_.signedIn()) return true;
     if (catalogAuth_.refreshing()) {
-      afterRestore_ = [this, action = std::move(action), block = selected_,
-                       tone = processor_.blockNames(selected_).toneId] {
-        if (main_->visible() && selected_ == block && processor_.blockNames(selected_).toneId == tone) action();
-      };
+      deferCatalogModelAction(std::move(action), requestGeneration);
       return false;
     }
     showMainNotice(catalogAuth_.hasAccount() ? savedSignInUnreadable : "Sign in to switch catalog models");
@@ -1496,7 +1515,8 @@ private:
     try {
       if (!result->asset.error.empty()) throw std::runtime_error(result->asset.error);
       processor_.loadCatalogAsset(std::move(result->asset.bytes), result->isModel,
-                                  false, result->target, std::move(result->names));
+                                  false, result->target, std::move(result->names),
+                                  result->target.restoreGeneration);
       showMainNotice("Model loaded");
     } catch (const std::exception& error) {
       showMainNotice(error.what());
@@ -2044,6 +2064,7 @@ private:
   bool awaitingBlockInfoSignIn_ = false;
   std::function<void()> afterRestore_;
   std::optional<CatalogTone> pendingCatalogTone_;
+  uint64_t pendingCatalogToneGeneration_ = 0;
   std::shared_ptr<CatalogDownload> catalogDownload_;
   CatalogPurpose catalogPurpose_ = CatalogPurpose::browse;
   std::optional<Processor::CatalogReplaceTarget> catalogReplace_;

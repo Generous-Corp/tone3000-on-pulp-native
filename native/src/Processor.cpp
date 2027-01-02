@@ -1152,8 +1152,12 @@ std::optional<Processor::CatalogReplaceTarget> Processor::catalogReplaceTarget(s
 
 void Processor::installBlock(BlockAsset asset, bool append,
                              const std::optional<CatalogReplaceTarget>& replace, BlockNames names,
-                             float initialModelSize) {
+                             float initialModelSize,
+                             std::optional<uint64_t> expectedRestoreGeneration) {
   std::lock_guard lock(rigMutex_);
+  if (expectedRestoreGeneration &&
+      *expectedRestoreGeneration != rig_->restoreGeneration + controlRestoreGeneration_)
+    throw std::runtime_error("The catalog request predates the restored session");
   if (replace) {
     const auto target = replace->identity.lock();
     if (!target || replace->restoreGeneration != rig_->restoreGeneration + controlRestoreGeneration_ ||
@@ -1220,7 +1224,8 @@ void Processor::installBlock(BlockAsset asset, bool append,
 }
 
 void Processor::loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
-                          std::optional<CatalogReplaceTarget> replace, BlockNames names) {
+                          std::optional<CatalogReplaceTarget> replace, BlockNames names,
+                          std::optional<uint64_t> expectedRestoreGeneration) {
   if (isModel) {
     auto asset = std::make_shared<Asset<NamStage>>();
     asset->bytes = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
@@ -1229,12 +1234,14 @@ void Processor::loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
     const auto options = asset->stage.tierOptions(0.0f);
     const bool full = options && options->a2 && !preferencesPath_.empty() &&
                       preferences.load(preferencesPath_) && preferences.get_bool(fullNamTierPreference).value_or(false);
-    installBlock(std::move(asset), append, replace, std::move(names), options ? options->sizeFor(full) : 0.0f);
+    installBlock(std::move(asset), append, replace, std::move(names),
+                 options ? options->sizeFor(full) : 0.0f, expectedRestoreGeneration);
   } else {
     auto asset = std::make_shared<Asset<CabinetStage>>();
     asset->bytes = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
     asset->stage.load(*asset->bytes);
-    installBlock(std::move(asset), append, replace, std::move(names));
+    installBlock(std::move(asset), append, replace, std::move(names), 0.0f,
+                 expectedRestoreGeneration);
   }
 }
 
@@ -1247,10 +1254,12 @@ void Processor::loadCabinet(const std::filesystem::path& file, bool append) {
 }
 
 void Processor::loadCatalogAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
-                                 std::optional<CatalogReplaceTarget> replace, BlockNames names) {
+                                 std::optional<CatalogReplaceTarget> replace, BlockNames names,
+                                 std::optional<uint64_t> expectedRestoreGeneration) {
   if (bytes.empty() || bytes.size() > (isModel ? modelLimit : cabinetLimit))
     throw std::runtime_error("Invalid catalog asset size");
-  loadAsset(std::move(bytes), isModel, append, std::move(replace), std::move(names));
+  loadAsset(std::move(bytes), isModel, append, std::move(replace), std::move(names),
+            expectedRestoreGeneration);
 }
 
 void Processor::clearBlocks() {

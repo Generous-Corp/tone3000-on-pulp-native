@@ -229,6 +229,8 @@ struct NamStageTestAccess {
     gpu.processQuantum({input, 1, GpuNam::blockSize - 1}, protection, 0.0f);
   }
   static int prewarm(const NamStage& stage) { return stage.model_->GetPrewarmSamples(); }
+  static void resetModelHistory(NamStage& stage) { stage.model_->Reset(48000, 128); }
+  static void resetReserveHistory(NamStage& stage) { stage.gpu_->delay_->reserve->Reset(48000, 128); }
   static NamStage& stage(Processor& processor, std::size_t index) {
     return std::get<Processor::ModelAsset>(processor.rig_->blocks.at(index).asset)->stage;
   }
@@ -2613,10 +2615,18 @@ void checkPreviewGpuDelay(const char* a1Model, std::string_view wetMutant = {}) 
   std::ifstream modelFile(a1Model, std::ios::binary);
   const std::vector<uint8_t> modelBytes{std::istreambuf_iterator<char>(modelFile), {}};
   require(!modelBytes.empty(), "A1 delay measurement needs model bytes");
+  // The ordinary tiny A1 fixture has a one-sample kernel. A history-reset
+  // mutant needs a model with actual recurrent state to test that assertion.
+  const auto recurrentBytes = wetMutant == "lost-history"
+      ? t3k::fixtures::a1Bytes([](const auto& candidate) {
+          try { t3k::NamStage probe; probe.load(candidate); return true; }
+          catch (const std::exception&) { return false; }
+        }) : std::vector<uint8_t>{};
+  const auto& selectedBytes = wetMutant == "lost-history" ? recurrentBytes : modelBytes;
   for (const auto choice : {GpuDelayChoice::safer, GpuDelayChoice::lower}) {
     t3k::NamStage stage;
-    stage.load(modelBytes);
-    stage.prepare(48000, 128, 0.0f, modelBytes, 48000, {}, false, false, -1, nullptr,
+    stage.load(selectedBytes);
+    stage.prepare(48000, 128, 0.0f, selectedBytes, 48000, {}, false, false, -1, nullptr,
                   t3k::gpuLeadBlocks(false, choice), true);
     const auto expected = t3k::gpuDelaySamples(false, choice);
     require(stage.latencySamples() == static_cast<int>(expected),
@@ -2628,9 +2638,9 @@ void checkPreviewGpuDelay(const char* a1Model, std::string_view wetMutant = {}) 
     }
     require(first == 17 + expected, "A1 measured impulse delay differs from its latency");
     t3k::NamStage wet, reference;
-    wet.load(modelBytes);
-    reference.load(modelBytes);
-    wet.prepare(48000, 128, 0.0f, modelBytes, 48000, {}, false, false, -1, nullptr,
+    wet.load(selectedBytes);
+    reference.load(selectedBytes);
+    wet.prepare(48000, 128, 0.0f, selectedBytes, 48000, {}, false, false, -1, nullptr,
                 t3k::gpuLeadBlocks(false, choice), true);
     reference.prepare(48000, 128);
     require(wet.latencySamples() == static_cast<int>(expected),
@@ -2639,11 +2649,17 @@ void checkPreviewGpuDelay(const char* a1Model, std::string_view wetMutant = {}) 
     std::array<float, 384> lag{};
     std::size_t lagAt = 0;
     double alignedError = 0, dryError = 0, wetEnergy = 0;
+    bool checkedFirstWindow = false;
+    unsigned firstValidWindow = 160;
     for (unsigned block = 0; block < 160; ++block) {
       for (unsigned i = 0; i < 128; ++i)
         wet.input()[i] = reference.input()[i] =
             .08f * std::sin((block * 128 + i) * .0193f);
       const auto started = std::chrono::steady_clock::now();
+      const bool validWindow = wet.startupPadding() == 0;
+      if (validWindow && firstValidWindow == 160) firstValidWindow = block;
+      if (wetMutant == "lost-history" && block == 100 && choice == GpuDelayChoice::safer)
+        t3k::NamStageTestAccess::resetModelHistory(reference);
       const auto* dry = reference.process(128, referenceProtection, 128);
       const auto* actual = wet.process(128, wetProtection, 128);
       double windowEnergy = 0, windowPeakError = 0;
@@ -2651,10 +2667,12 @@ void checkPreviewGpuDelay(const char* a1Model, std::string_view wetMutant = {}) 
         const float delayed = lag[lagAt];
         lag[lagAt] = dry[i];
         lagAt = (lagAt + 1) % expected;
-        if (block < 80) continue;
+        if (!validWindow) continue;
         float observed = actual[i];
+        if (choice == GpuDelayChoice::safer && !checkedFirstWindow) {
+          if (wetMutant == "silent-block") observed = 0;
+        }
         if (block == 100 && choice == GpuDelayChoice::safer) {
-          if (wetMutant == "silent-block" || (wetMutant == "lost-history" && i < 16)) observed = 0;
           if (wetMutant == "wrong-delay") observed = dry[i];
         }
         const double aligned = static_cast<double>(observed) - delayed;
@@ -2665,12 +2683,16 @@ void checkPreviewGpuDelay(const char* a1Model, std::string_view wetMutant = {}) 
         windowEnergy += static_cast<double>(observed) * observed;
         windowPeakError = std::max(windowPeakError, std::abs(aligned));
       }
-      if (block >= 80)
+      if (validWindow) {
         require(windowEnergy > 1e-8 && windowPeakError < 1e-4,
                 "A1 post-priming wet window was silent or lost its delay history");
+        checkedFirstWindow = true;
+      }
       std::this_thread::sleep_until(started + std::chrono::milliseconds(3));
     }
     const auto delivered = wet.gpuDelivery();
+    require(firstValidWindow == expected / 128,
+            "A1 wet check skipped the first delayed reference window");
     std::cout << "A1 lead " << t3k::gpuLeadBlocks(false, choice) << ": GPU blocks "
               << delivered.gpu_blocks << ", fallback " << delivered.cpu_fallback_blocks
               << ", aligned error " << alignedError << ", dry error " << dryError << '\n';
@@ -3239,6 +3261,7 @@ void checkPreviewRestoreV9(const char* a1Model) {
   std::array<float, 384> warmLag{};
   std::size_t warmAt = 0;
   unsigned warmBlock = 0;
+  bool warmWetStarted = false;
   const auto checkWet = [&] {
     for (unsigned i = 0; i < 128; ++i)
       warmInput.channel(0)[i] = warmInput.channel(1)[i] =
@@ -3246,6 +3269,9 @@ void checkPreviewRestoreV9(const char* a1Model) {
     const auto started = std::chrono::steady_clock::now();
     const auto in = std::as_const(warmInput).view();
     auto actual = warmActual.view(), reference = warmReference.view();
+    const bool validWindow = warmWetStarted ||
+        t3k::NamStageTestAccess::stage(playing, 0).startupPadding() == 0;
+    warmWetStarted = validWindow;
     host.process(actual, in, warmContext);
     cpuReference.process(reference, in, warmContext);
     double energy = 0, peakError = 0;
@@ -3253,12 +3279,12 @@ void checkPreviewRestoreV9(const char* a1Model) {
       const float delayed = warmLag[warmAt];
       warmLag[warmAt] = warmReference.channel(0)[i];
       warmAt = (warmAt + 1) % warmLag.size();
-      if (warmBlock < 100) continue;
+      if (!validWindow) continue;
       const double wet = warmActual.channel(0)[i];
       energy += wet * wet;
       peakError = std::max(peakError, std::abs(wet - delayed));
     }
-    if (warmBlock >= 100)
+    if (validWindow)
       require(energy > 1e-8 && peakError < 1e-4,
               "Rejected aggregate restore lost the playing wet delay history");
     ++warmBlock;
@@ -3391,6 +3417,7 @@ void checkPreviewRecallWetV9(const char* a1Model) {
   std::array<float, 384> lag{};
   std::size_t lagAt = 0;
   uint64_t priorGpuBlocks = 0;
+  bool wetStarted = false;
   for (unsigned block = 0; block < 160; ++block) {
     if (block == 90 || block == 100 || block == 101 || block == 111) {
       require(host.load_state(metadataState), "Metadata/preference recall was refused");
@@ -3414,6 +3441,9 @@ void checkPreviewRecallWetV9(const char* a1Model) {
     const auto started = std::chrono::steady_clock::now();
     const auto in = std::as_const(input).view();
     auto out = actual.view(), dry = reference.view();
+    const bool validWindow = wetStarted ||
+        t3k::NamStageTestAccess::stage(playing, 0).startupPadding() == 0;
+    wetStarted = validWindow;
     host.process(out, in, context);
     cpu.process(dry, in, context);
     double energy = 0, peakError = 0;
@@ -3421,12 +3451,12 @@ void checkPreviewRecallWetV9(const char* a1Model) {
       const float delayed = lag[lagAt];
       lag[lagAt] = reference.channel(0)[i];
       lagAt = (lagAt + 1) % lag.size();
-      if (block < 80) continue;
+      if (!validWindow) continue;
       const double wet = actual.channel(0)[i];
       energy += wet * wet;
       peakError = std::max(peakError, std::abs(wet - delayed));
     }
-    if (block >= 80)
+    if (validWindow)
       require(energy > 1e-8 && peakError < 1e-4,
               "Metadata, repeated or cancelled recall lost aligned wet history");
     priorGpuBlocks = playing.gpuStatus().gpuBlocks;
@@ -3646,8 +3676,11 @@ void checkA2PreviewProbe(bool requireMatched) {
 #endif
 }
 
-void checkA2PreviewWetMatched() {
+void checkA2PreviewWetMatched(std::string_view wetMutant = {}) {
 #if T3K_HAS_A2_PROVIDER_API && defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  require(wetMutant.empty() || wetMutant == "silent-first-fallback" ||
+              wetMutant == "silent-first-warming" || wetMutant == "silent-first-reserve" ||
+              wetMutant == "reset-reserve-history", "Unknown A2 wet-output mutant");
   using t3k::GpuDelayChoice;
   const auto bytes = t3k::fixtures::a2SignalBytes();
   const auto identity = t3k::currentA2RecordId(t3k::A2CalibrationKind::Full);
@@ -3718,6 +3751,8 @@ void checkA2PreviewWetMatched() {
   int firstQueuedTailBlock = -1;
   bool reserveGpuCaptured = false;
   std::uint64_t gpuAtReserve = 0;
+  bool mutatedWarming = false, mutatedReserve = false;
+  unsigned firstFullWindow = 640;
   for (unsigned block = 0; block < 640; ++block) {
     for (unsigned i = 0; i < 128; ++i) {
       const auto sample = .08f * std::sin((block * 128 + i) * .017f);
@@ -3749,7 +3784,11 @@ void checkA2PreviewWetMatched() {
     priorSaferStamp = callbackStamp;
     const auto* reference = cpu.process(128, cpuProtection, 128);
     const auto* refused = lower.process(128, lowerProtection, 128);
+    const bool validWindow = safer.startupPadding() == 0;
+    if (validWindow && firstFullWindow == 640) firstFullWindow = block;
     const bool reservePlayed = t3k::NamStageTestAccess::reserveSelected(safer);
+    if (reservePlayed && !mutatedReserve && wetMutant == "reset-reserve-history")
+      t3k::NamStageTestAccess::resetReserveHistory(safer);
     const auto gpuBeforeSaferRender = safer.gpuDelivery().gpu_blocks;
     const auto* admitted = safer.process(128, saferProtection, 128);
     if (block == 0 || block == 1 || block == 10 || block == 50 ||
@@ -3771,18 +3810,24 @@ void checkA2PreviewWetMatched() {
       const float delayed = lag[lagAt];
       lag[lagAt] = reference[i];
       lagAt = (lagAt + 1) % lag.size();
-      if (block < 100) continue;
-      const double aligned = static_cast<double>(admitted[i]) - delayed;
-      const double unaligned = static_cast<double>(admitted[i]) - reference[i];
+      if (!validWindow) continue;
+      float observed = admitted[i];
+      if (block >= 400 && !reservePlayed && !mutatedWarming &&
+          wetMutant == "silent-first-warming") observed = 0;
+      if (reservePlayed && !mutatedReserve && wetMutant == "silent-first-reserve") observed = 0;
+      const double aligned = static_cast<double>(observed) - delayed;
+      const double unaligned = static_cast<double>(observed) - reference[i];
       delayedError += aligned * aligned;
       dryError += unaligned * unaligned;
-      wetEnergy += static_cast<double>(admitted[i]) * admitted[i];
-      windowEnergy += static_cast<double>(admitted[i]) * admitted[i];
+      wetEnergy += static_cast<double>(observed) * observed;
+      windowEnergy += static_cast<double>(observed) * observed;
       windowPeakError = std::max(windowPeakError, std::abs(aligned));
     }
-    if (block >= 100)
+    if (validWindow)
       require(windowEnergy > 1e-8 && windowPeakError < 1e-4,
               "A2 Full post-priming wet window was silent or lost its delay history");
+    if (block >= 400 && !reservePlayed) mutatedWarming = true;
+    if (reservePlayed) mutatedReserve = true;
     if (block >= 400) {
       const auto delivery = safer.a2CallbackDelivery();
       require(delivery.protectedAudio && !delivery.live &&
@@ -3840,6 +3885,7 @@ void checkA2PreviewWetMatched() {
     std::this_thread::sleep_until(started + std::chrono::milliseconds(4));
   }
   const auto delivered = safer.gpuDelivery();
+  require(firstFullWindow == 6, "A2 Full wet check skipped the first delayed reference window");
   std::cout << "M3 Full wet diagnostic: GPU " << delivered.gpu_blocks
             << " (at stop " << gpuAtForcedGap << ", queued tail "
             << (delivered.gpu_blocks >= gpuAtForcedGap
@@ -3877,6 +3923,9 @@ void checkA2PreviewWetMatched() {
   std::array<float, 512> liteLag{};
   std::size_t liteAt = 0;
   unsigned liteWetWindows = 0, handoffExtra = 0;
+  bool mutatedFallback = false;
+  std::uint64_t litePriorStamp = 0;
+  unsigned firstLiteWindow = 464;
   decltype(liteLower.a2CallbackDelivery()) liteTerminal{};
   bool liteTerminalReady = false, liteTerminalReserve = false;
   std::uint64_t liteTerminalProtected = 0;
@@ -3885,7 +3934,9 @@ void checkA2PreviewWetMatched() {
       const auto delivery = liteLower.a2CallbackDelivery();
       const bool reserve = t3k::NamStageTestAccess::reserveSelected(liteLower);
       const auto protectedBlocks = liteProtection.protectedCpuBlocks.load();
-      if (delivery.live || (reserve && protectedBlocks > 0)) {
+      if ((delivery.live && (wetMutant != "silent-first-fallback" || mutatedFallback)) ||
+          (reserve && protectedBlocks > 0 &&
+           (wetMutant != "silent-first-fallback" || mutatedFallback))) {
         liteTerminal = delivery;
         liteTerminalReserve = reserve;
         liteTerminalProtected = protectedBlocks;
@@ -3899,24 +3950,33 @@ void checkA2PreviewWetMatched() {
     const auto started = std::chrono::steady_clock::now();
     const auto actualStamp = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(started.time_since_epoch()).count());
-    liteLower.beginA2Callback(actualStamp, 128, true, true, false);
+    const auto callbackStamp = block == 400 && wetMutant == "silent-first-fallback" &&
+        !mutatedFallback ? litePriorStamp + 1 : actualStamp;
+    liteLower.beginA2Callback(callbackStamp, 128, true, true, false);
+    litePriorStamp = callbackStamp;
     const auto* dry = liteCpu.process(128, liteCpuProtection, 128);
+    const bool validWindow = liteLower.startupPadding() == 0;
+    if (validWindow && firstLiteWindow == 464) firstLiteWindow = block;
+    const auto fallbackBefore = liteLower.gpuDelivery().cpu_fallback_blocks;
     const auto* wet = liteLower.process(128, liteProtection, 128);
+    const bool firstFallback = validWindow && !mutatedFallback &&
+        liteLower.gpuDelivery().cpu_fallback_blocks > fallbackBefore;
     double energy = 0, peakError = 0;
     for (unsigned i = 0; i < 128; ++i) {
       const float delayed = liteLag[liteAt];
       liteLag[liteAt] = dry[i];
       liteAt = (liteAt + 1) % liteLag.size();
-      if (block < 100) continue;
-      const double value = wet[i];
+      if (!validWindow) continue;
+      const double value = firstFallback && wetMutant == "silent-first-fallback" ? 0.0 : wet[i];
       energy += value * value;
       peakError = std::max(peakError, std::abs(value - delayed));
     }
-    if (block >= 100) {
+    if (validWindow) {
       require(energy > 1e-8 && peakError < 1e-4,
               "A2 Lite Lower GPU-or-CPU window was silent or lost its delay history");
       ++liteWetWindows;
     }
+    if (firstFallback) mutatedFallback = true;
     handoffExtra += block >= 400;
     std::this_thread::sleep_until(started + std::chrono::milliseconds(4));
   }
@@ -3926,6 +3986,7 @@ void checkA2PreviewWetMatched() {
     liteTerminalProtected = liteProtection.protectedCpuBlocks.load();
   }
   const auto liteDelivery = liteLower.gpuDelivery();
+  require(firstLiteWindow == 4, "A2 Lite wet check skipped the first delayed reference window");
   const auto liteStatus = liteLower.a2Status();
   std::cout << "M3 Lite Lower actual path: GPU " << liteDelivery.gpu_blocks
             << ", fallback " << liteDelivery.cpu_fallback_blocks
@@ -3937,6 +3998,8 @@ void checkA2PreviewWetMatched() {
                (liteTerminalReserve && liteTerminalProtected > 0 &&
                 !liteStatus.reason.empty())),
           "Lite Lower status did not describe its rendered GPU or protected CPU path");
+  require(wetMutant != "silent-first-fallback" || mutatedFallback,
+          "The Lite Lower fallback mutant never reached a valid fallback window");
   std::cout << "M3 Full wet preview: Safer GPU blocks " << delivered.gpu_blocks
             << ", Lower CPU wet blocks " << refusedWetBlocks
             << ", aligned error " << delayedError << ", dry error " << dryError
@@ -3948,9 +4011,9 @@ void checkA2PreviewWetMatched() {
 }
 
 int main(int argc, char** argv) {
-  if (argc == 2 && std::string_view(argv[1]) == "--verify-a2-preview-wet-matched") {
+  if ((argc == 2 || argc == 3) && std::string_view(argv[1]) == "--verify-a2-preview-wet-matched") {
     try {
-      checkA2PreviewWetMatched();
+      checkA2PreviewWetMatched(argc == 3 ? std::string_view(argv[2]) : std::string_view{});
       return 0;
     } catch (const std::exception& error) {
       std::cerr << error.what() << '\n';

@@ -201,7 +201,8 @@ public:
   };
   std::optional<CatalogReplaceTarget> catalogReplaceTarget(std::size_t index) const;
   void loadCatalogAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
-                        std::optional<CatalogReplaceTarget> replace = {}, BlockNames names = {});
+                        std::optional<CatalogReplaceTarget> replace = {}, BlockNames names = {},
+                        std::optional<uint64_t> expectedRestoreGeneration = {});
   void clearBlocks();
   bool removeLastBlock();
   bool removeBlock(std::size_t index);
@@ -1127,9 +1128,11 @@ private:
   void prepareBlock(const Rig& owner, Block& block, bool gpuRequested, const Block* previous = nullptr,
                     bool waitForShape = false);
   void loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
-                 std::optional<CatalogReplaceTarget> replace = {}, BlockNames names = {});
+                 std::optional<CatalogReplaceTarget> replace = {}, BlockNames names = {},
+                 std::optional<uint64_t> expectedRestoreGeneration = {});
   void installBlock(BlockAsset asset, bool append, const std::optional<CatalogReplaceTarget>& replace,
-                    BlockNames names, float initialModelSize = 0.0f);
+                    BlockNames names, float initialModelSize = 0.0f,
+                    std::optional<uint64_t> expectedRestoreGeneration = {});
   struct SavedBlock {
     AssetBytes bytes;
     BlockSettings settings;
