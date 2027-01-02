@@ -846,6 +846,66 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
         with self.fixture.successor_sdk_approval(), self.assertRaisesRegex(ValueError, "T3K_A2_TIMING_MANIFEST"):
             self.check()
 
+    def test_distribution_cache_uses_only_physical_lines(self):
+        self.prepare_preview()
+        valid = self.cache.read_text() + "T3K_PREVIEW_TEST_COMMIT:STRING=\n"
+        for ending in ("\n", "\r\n"):
+            self.cache.write_bytes(valid.replace("\n", ending).encode())
+            with self.subTest(ending=ending):
+                stage.preview_records.check_cache(self.args)
+                stage.verify_build_configuration(self.args)
+                with patch.object(stage, "governed_checksums", side_effect=StopIteration), \
+                        self.assertRaises(StopIteration):
+                    stage.stage(self.args)
+        with patch.object(stage, "governed_checksums", side_effect=AssertionError("reached checksums")):
+            for separator in ("\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"):
+                for key in ("T3K_PREVIEW_TEST_COMMIT", "T3K_A2_TIMING_MANIFEST"):
+                    empty = key + ":STRING="
+                    self.assertEqual(valid.count(empty), 1)
+                    self.cache.write_bytes(valid.replace(empty, empty + separator + "deadbee").encode())
+                    for validate in (stage.preview_records.check_cache, stage.verify_build_configuration,
+                                     stage.stage):
+                        with self.subTest(separator=separator, key=key, validator=validate.__name__), \
+                                self.assertRaisesRegex(ValueError, "invalid CMake cache line separator"):
+                            validate(self.args)
+        self.assertFalse(os.path.lexists(self.args.stage))
+
+    def test_strict_distribution_cache_excludes_private_test_commit(self):
+        valid = self.cache.read_text()
+        empty = "T3K_PREVIEW_TEST_COMMIT:STRING="
+        for policy in (None, "strict"):
+            if policy is not None:
+                self.args.release_class = policy
+            for entry in ("", empty):
+                self.cache.write_text(valid + entry + "\n")
+                stage.verify_build_configuration(self.args)
+            for entry in (empty + "deadbee", empty + "\n" + empty, "T3K_PREVIEW_TEST_COMMIT=deadbee",
+                          empty + "\vdeadbee"):
+                self.cache.write_text(valid + entry + "\n")
+                with patch.object(stage, "governed_checksums", side_effect=AssertionError("reached checksums")):
+                    for validate in (stage.verify_build_configuration, stage.stage):
+                        with self.subTest(policy=policy, entry=entry, validator=validate.__name__), \
+                                self.assertRaisesRegex(ValueError, "T3K_PREVIEW_TEST_COMMIT|line separator"):
+                            validate(self.args)
+        self.assertFalse(os.path.lexists(self.args.stage))
+
+    def test_strict_distribution_staging_refuses_private_images(self):
+        self.enable_a2_calibration()
+        for fmt, record in self.records.items():
+            binary = record.parents[1] / "MacOS" / gate.NAME
+            report = next(record.parent.glob("*.control-shipping-report.json"))
+            clean, original_report = binary.read_bytes(), report.read_bytes()
+            binary.write_bytes(clean + b"0.0.5 preview test 6dc5ca9\0")
+            write(report, dict(stage.read_record(report), artifact_size_bytes=binary.stat().st_size))
+            self.pin_executables()
+            dest = self.fixture.root / fmt
+            with self.subTest(fmt=fmt), patch.object(self.args, "stage", dest):
+                with self.assertRaisesRegex(ValueError, "private preview test label"):
+                    self.check()
+                self.assertFalse(os.path.lexists(dest))
+            binary.write_bytes(clean)
+            report.write_bytes(original_report)
+
     def test_preview_distribution_cache_excludes_private_test_commit(self):
         self.prepare_preview()
         valid = self.cache.read_text()

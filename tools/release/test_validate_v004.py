@@ -2686,6 +2686,20 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
                 preview_records.check_files(root, pins)
             path.unlink()
 
+    def test_strict_distribution_installer_refuses_private_images(self):
+        self.set_fixture_release_version("0.0.5")
+        self.args.release_class = "strict"
+        self.add_release_evidence()
+        with self.successor_sdk_approval():
+            self.check()
+            for fmt, bundle in self.bundles.items():
+                binary = bundle / "Contents/MacOS" / gate.NAME
+                clean = binary.read_bytes()
+                binary.write_bytes(clean + b"0.0.5 preview test\0")
+                with self.subTest(fmt=fmt), self.assertRaisesRegex(ValueError, "private preview test label"):
+                    self.check()
+                binary.write_bytes(clean)
+
     def test_v005_checks_all_five_formats_with_one_expected_version(self):
         self.set_fixture_release_version("0.0.5")
         self.add_release_evidence()

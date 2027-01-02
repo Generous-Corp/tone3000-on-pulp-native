@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import math
+import mmap
 import os
 import plistlib
 import re
@@ -402,6 +403,8 @@ def check_bundle_identity(bundle, fmt, *, release_version=VERSION):
     expected_kind = 2 if fmt == "Standalone" else 8  # MH_EXECUTE or MH_BUNDLE
     with binary.open("rb") as stream:
         walk_arm64_commands(stream, expected_kind, f"{fmt}: expected a thin arm64 Mach-O executable for this format")
+        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            preview_records.check_distribution_image(data)
 
 
 def provider_path(bundle, fmt, record, name):

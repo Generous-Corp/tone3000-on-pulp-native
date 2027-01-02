@@ -48,8 +48,35 @@ def manifest(args, preview):
     return dict(REVIEWED)
 
 
-def check_cache(args, *, lines=None):
-    """Require typed preview inputs and an expressly inactive strict configuration."""
+def read_cache(args):
+    # Universal newline translation and splitlines() can hide a nonempty value.
+    text = (args.build / "CMakeCache.txt").read_bytes().decode("utf-8")
+    text = text.replace("\r\n", "\n")
+    require(not any(char in text for char in "\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"),
+            "invalid CMake cache line separator")
+    return text.split("\n")
+
+
+def check_cache(args, *, lines=None, preview=True):
+    """Exclude private builds in both classes, then check preview-only inputs."""
+    if lines is None:
+        lines = read_cache(args)
+    entries = {}
+    test_commits = []
+    for line in lines:
+        key = line.partition("=")[0].partition(":")[0].strip().strip('"')
+        if key == "T3K_PREVIEW_TEST_COMMIT":
+            test_commits.append(line)
+        if not preview or not key.startswith("T3K_A2_"):
+            continue
+        suffix = key.removeprefix("T3K_A2_")
+        if suffix.partition("_")[0] in ("PREVIEW", "CALIBRATION", "TIMING", "ADMISSION"):
+            entries.setdefault(suffix, []).append(line)
+    require(not test_commits or test_commits == ["T3K_PREVIEW_TEST_COMMIT:STRING="],
+            "invalid distribution build setting: T3K_PREVIEW_TEST_COMMIT")
+    if not preview:
+        return
+
     expected = {
         "PREVIEW_MANIFEST": f"FILEPATH={args.preview_manifest}",
         "PREVIEW_MANIFEST_SHA256": f"STRING={args.preview_manifest_sha256}",
@@ -61,25 +88,14 @@ def check_cache(args, *, lines=None):
         "TIMING_MANIFEST_SHA256": "STRING=",
         "ADMISSION_RENDERER": "BOOL=OFF",
     }
-    if lines is None:
-        lines = (args.build / "CMakeCache.txt").read_text().splitlines()
-    entries = {}
-    test_commits = []
-    for line in lines:
-        key = line.partition("=")[0].partition(":")[0].strip().strip('"')
-        if key == "T3K_PREVIEW_TEST_COMMIT":
-            test_commits.append(line)
-        if not key.startswith("T3K_A2_"):
-            continue
-        suffix = key.removeprefix("T3K_A2_")
-        if suffix.partition("_")[0] in ("PREVIEW", "CALIBRATION", "TIMING", "ADMISSION"):
-            entries.setdefault(suffix, []).append(line)
-    require(not test_commits or test_commits == ["T3K_PREVIEW_TEST_COMMIT:STRING="],
-            "invalid preview build setting: T3K_PREVIEW_TEST_COMMIT")
     require(entries.keys() <= expected.keys(), "unexpected A2 release setting")
     for suffix, setting in expected.items():
         key = "T3K_A2_" + suffix
         require(entries.get(suffix) == [f"{key}:{setting}"], f"invalid preview build setting: {key}")
+
+
+def check_distribution_image(data):
+    require(data.find(b"0.0.5 preview test") < 0, "private preview test label in executable")
 
 
 def check_identity(source, manifest_sha256):
@@ -89,7 +105,7 @@ def check_identity(source, manifest_sha256):
     expected = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\0"
     error = "missing or mismatched linked A2 preview identity"
     with mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data:
-        require(data.find(b"0.0.5 preview test") < 0, "private preview test label in executable")
+        check_distribution_image(data)
         require(data.find(b"T3K-A2-STRICT-CALIBRATION-") < 0, "compiled A2 calibration approvals in preview")
         bounds = linked_section_bounds(data, b"__t3k_a2_preview", error)
         require(bounds is not None, error)
