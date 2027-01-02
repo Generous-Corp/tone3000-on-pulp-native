@@ -178,6 +178,23 @@ struct NamStageTestAccess {
     return p;
   }
   static bool isolated(const Processor& p) { return p.preferencesPath_.empty(); }
+  static void checkRigLatencyPublication() {
+    auto p = fixedProcessor();
+    struct Observation { unsigned calls = 0; bool matched = false; } observation;
+    p->latency_.store(777, std::memory_order_relaxed);
+    p->testRigPublishContext_ = &observation;
+    p->testAfterRigPublish_ = [](Processor* processor, void* context) {
+      auto& seen = *static_cast<Observation*>(context);
+      ++seen.calls;
+      seen.matched = processor->published_.load() == processor->rig_.get() &&
+          processor->latency_samples() == 0;
+    };
+    p->exchangeRig(std::make_unique<Processor::Rig>());
+    p->testAfterRigPublish_ = nullptr;
+    p->testRigPublishContext_ = nullptr;
+    check(observation.calls == 1 && observation.matched && p->latency_samples() == 0,
+          "Replacement rig became visible before its host latency was updated");
+  }
   static void checkMeterPeaks() {
     auto p = fixedProcessor();
     const auto write = [&](float x) {
@@ -3934,19 +3951,20 @@ void checkFailures(const Bytes& bytes) {
 int main(int argc, char** argv) {
   try {
     check(argc == 2 || argc == 3,
-          "Supply a new preset path and optionally capture, pdc, held, history, loss, toggle, tier, preset, preset-reserve, control-history, mix-preset, eq-history, concurrent, process-clock, observed, idle-resume, stale-tier, fifth, history-reserve, history-cpu, fifth-undo, fifth-preset, fifth-guard, refused-preset or ineligible");
+          "Supply a new preset path and optionally capture, pdc, held, history, loss, toggle, tier, preset, preset-reserve, control-history, mix-preset, eq-history, concurrent, process-clock, observed, publication, idle-resume, stale-tier, fifth, history-reserve, history-cpu, fifth-undo, fifth-preset, fifth-guard, refused-preset or ineligible");
     const std::string_view which = argc == 3 ? argv[2] : "";
     check(which.empty() || which == "capture" || which == "pdc" || which == "held" || which == "history" || which == "loss" || which == "toggle" ||
           which == "tier" || which == "preset" || which == "preset-reserve" ||
           which == "control-history" || which == "mix-preset" || which == "eq-history" ||
           which == "concurrent" || which == "process-clock" ||
-          which == "observed" || which == "idle-resume" || which == "stale-tier" || which == "fifth" ||
+          which == "observed" || which == "publication" || which == "idle-resume" || which == "stale-tier" || which == "fifth" ||
           which == "history-reserve" || which == "history-cpu" ||
           which == "fifth-undo" || which == "fifth-preset" || which == "fifth-guard" ||
           which == "refused-preset" || which == "ineligible",
           "Unknown handoff case");
     const auto bytes = t3k::fixtures::a2SignalBytes();
     const auto history = t3k::fixtures::a2HistoryBytes();
+    if (which == "publication") Access::checkRigLatencyPublication();
     if (which.empty() || which == "capture") {
       checkA2Capture(bytes);
       checkA2CaptureActivation(bytes);
@@ -3980,6 +3998,7 @@ int main(int argc, char** argv) {
       checkObservedRetry(bytes, true);
       checkObservedOptInRace(bytes);
       Access::checkObservedPublication();
+      Access::checkRigLatencyPublication();
       Access::checkMeterPeaks();
       checkObservedIdle(bytes);
     }

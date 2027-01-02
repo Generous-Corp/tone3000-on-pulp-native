@@ -148,6 +148,21 @@ struct NamStageTestAccess {
   static std::uintptr_t model(const NamStage& stage) noexcept {
     return reinterpret_cast<std::uintptr_t>(stage.model_.get());
   }
+  static bool a2MaySubmit(const NamStage& stage) noexcept {
+    return stage.gpu_ && stage.gpu_->a2CanSubmit();
+  }
+  static bool queuedTailClassCorrect() noexcept {
+    using Path = GpuNam::Path;
+    return !GpuNam::queuedWetTail(Path::Priming, true, false) &&
+           !GpuNam::queuedWetTail(Path::Handoff, true, false) &&
+           !GpuNam::queuedWetTail(Path::Handoff, true, true) &&
+           GpuNam::queuedWetTail(Path::Live, true, false) &&
+           GpuNam::queuedWetTail(Path::Warming, true, false) &&
+           !GpuNam::queuedWetTail(Path::Warming, true, true) &&
+           !GpuNam::queuedWetTail(Path::Transition, true, true) &&
+           !GpuNam::queuedWetTail(Path::Protected, true, true) &&
+           !GpuNam::queuedWetTail(Path::Live, false, false);
+  }
   static void prepare(NamStage& stage, std::span<const uint8_t> bytes,
                       GpuNam::ShadowPolicy policy, NamShadowObserver& observer, int maxFrames) {
     stage.prepareImpl(48000, maxFrames, 0.0f, bytes, policy, false, &observer);
@@ -1223,6 +1238,23 @@ void checkGpuEligibility(const std::filesystem::path& model) {
                      {.gpu_blocks = 1, .cpu_fallback_blocks = 7});
   require(!status.gpuActive() && describeGpuStatus(status).starts_with("CPU fallback ·"),
           "Older GPU deliveries hid CPU fallback without a recovery reason");
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  {
+    require(t3k::NamStageTestAccess::queuedTailClassCorrect(),
+            "Priming or reserve handoff was mislabeled as a queued GPU tail");
+    t3k::Processor::GpuStatus tail{.requested = true, .latencySamples = 768};
+    tail.gpuStages = tail.fallbackStages = tail.dropoutBlocks = 1;
+    tail.a2QueuedGpuTail = true;
+    require(describeGpuStatus(tail).starts_with("GPU + CPU fallback ·") &&
+                describeGpuStatus(tail, t3k::GpuStatusDetail::Summary).starts_with("GPU + CPU fallback"),
+            "A2 warming tail claimed CPU-only audio");
+    tail.a2QueuedGpuTail = false;
+    tail.a2CpuReserve = true;
+    require(describeGpuStatus(tail).starts_with("CPU fallback ·") &&
+                describeGpuStatus(tail, t3k::GpuStatusDetail::Summary).starts_with("CPU fallback"),
+            "A2 reserve retained the warming GPU label");
+  }
+#endif
   status.addGpuStage({.selected_engine = GpuAudioEngine::Gpu}, {.gpu_blocks = 1});
   require(status.gpuActive() && describeGpuStatus(status).starts_with("GPU + CPU fallback ·"),
           "Mixed GPU and CPU transport selections were not reported");
@@ -2553,7 +2585,10 @@ void checkVst3State(const char* bundle, const std::vector<uint8_t>& seed,
 
 }  // namespace
 
-void checkPreviewGpuDelay(const char* a1Model) {
+void checkPreviewGpuDelay(const char* a1Model, std::string_view wetMutant = {}) {
+  require(wetMutant.empty() || wetMutant == "silent-block" ||
+              wetMutant == "wrong-delay" || wetMutant == "lost-history",
+          "Unknown wet-output mutant");
   using t3k::GpuDelayChoice;
   static_assert(t3k::gpuDelaySamples(false, GpuDelayChoice::safer) == 384);
   static_assert(t3k::gpuDelaySamples(true, GpuDelayChoice::safer) == 768);
@@ -2611,17 +2646,28 @@ void checkPreviewGpuDelay(const char* a1Model) {
       const auto started = std::chrono::steady_clock::now();
       const auto* dry = reference.process(128, referenceProtection, 128);
       const auto* actual = wet.process(128, wetProtection, 128);
+      double windowEnergy = 0, windowPeakError = 0;
       for (unsigned i = 0; i < 128; ++i) {
         const float delayed = lag[lagAt];
         lag[lagAt] = dry[i];
         lagAt = (lagAt + 1) % expected;
         if (block < 80) continue;
-        const double aligned = static_cast<double>(actual[i]) - delayed;
-        const double unaligned = static_cast<double>(actual[i]) - dry[i];
+        float observed = actual[i];
+        if (block == 100 && choice == GpuDelayChoice::safer) {
+          if (wetMutant == "silent-block" || (wetMutant == "lost-history" && i < 16)) observed = 0;
+          if (wetMutant == "wrong-delay") observed = dry[i];
+        }
+        const double aligned = static_cast<double>(observed) - delayed;
+        const double unaligned = static_cast<double>(observed) - dry[i];
         alignedError += aligned * aligned;
         dryError += unaligned * unaligned;
-        wetEnergy += static_cast<double>(actual[i]) * actual[i];
+        wetEnergy += static_cast<double>(observed) * observed;
+        windowEnergy += static_cast<double>(observed) * observed;
+        windowPeakError = std::max(windowPeakError, std::abs(aligned));
       }
+      if (block >= 80)
+        require(windowEnergy > 1e-8 && windowPeakError < 1e-4,
+                "A1 post-priming wet window was silent or lost its delay history");
       std::this_thread::sleep_until(started + std::chrono::milliseconds(3));
     }
     const auto delivered = wet.gpuDelivery();
@@ -2668,8 +2714,49 @@ void checkPreviewGpuDelay(const char* a1Model) {
               strictDelay.a1 == GpuDelayChoice::safer &&
               strictDelay.a2 == GpuDelayChoice::safer && !strictDelay.pending,
           "Strict build emitted preview delay state");
+  // The preview extension is not a strict decoder. Reject complete and
+  // truncated T3D1 states through both host and preset entry points.
+  const auto path = std::filesystem::temp_directory_path() /
+      ("tone3000-strict-preview-tag-" + std::to_string(
+          std::chrono::steady_clock::now().time_since_epoch().count()) + ".tonepreset");
+  strictRig.savePreset(path);
+  std::ifstream originalFile(path, std::ios::binary);
+  const std::vector<uint8_t> originalPreset{std::istreambuf_iterator<char>(originalFile), {}};
+  require(originalPreset.size() >= strictState.size() &&
+              std::equal(strictState.rbegin(), strictState.rend(), originalPreset.rbegin()),
+          "Strict preset did not embed its plugin state");
+  const auto rejectPreview = [&](const std::vector<uint8_t>& tagged) {
+    require(!strictRig.deserialize_plugin_state(tagged) &&
+                strictRig.serialize_plugin_state() == strictState,
+            "Strict host-state decoder accepted or mutated a preview tag");
+    {
+      std::ofstream output(path, std::ios::binary | std::ios::trunc);
+      output.write(reinterpret_cast<const char*>(originalPreset.data()),
+                   static_cast<std::streamsize>(originalPreset.size() - strictState.size()));
+      output.write(reinterpret_cast<const char*>(tagged.data()),
+                   static_cast<std::streamsize>(tagged.size()));
+    }
+    bool refused = false;
+    try { strictRig.loadPreset(path); }
+    catch (const std::runtime_error&) { refused = true; }
+    require(refused && strictRig.serialize_plugin_state() == strictState,
+            "Strict preset decoder accepted or mutated a preview tag");
+  };
+  const std::array<uint8_t, 10> extension{'T','3','G','1','T','3','D','1',1,1};
+  require(strictState.size() > 4 && std::memcmp(strictState.data(), "T3G0", 4) == 0,
+          "Strict control did not serialize the expected CPU state tag");
+  for (std::size_t prefix = 1; prefix < extension.size(); ++prefix) {
+    std::vector<uint8_t> truncated(extension.begin(), extension.begin() + prefix);
+    rejectPreview(truncated);
+  }
+  std::vector<uint8_t> tagged(extension.begin(), extension.end());
+  tagged.insert(tagged.end(), strictState.begin() + 4, strictState.end());
+  rejectPreview(tagged); // Valid Lower preferences are still preview-only.
+  tagged[8] = 2;
+  rejectPreview(tagged);
+  std::filesystem::remove(path);
   strict.release();
-  std::cout << "strict GPU delay: fixed A1/A2 leads and original state bytes passed\n";
+  std::cout << "strict GPU delay: fixed leads, original state bytes and T3D1 host/preset refusals passed\n";
   return;
 #endif
   pulp::format::HeadlessHost host(createTone3000);
@@ -3072,6 +3159,365 @@ void checkPreviewGpuDelay(const char* a1Model) {
             << " callbacks and four-slot teardown passed\n";
 }
 
+void checkPreviewRestoreV9(const char* a1Model) {
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  using t3k::GpuDelayChoice;
+  std::ifstream modelFile(a1Model, std::ios::binary);
+  const std::vector<uint8_t> modelBytes{std::istreambuf_iterator<char>(modelFile), {}};
+  require(!modelBytes.empty(), "V9 restore control needs a valid A1 model");
+
+  // Three individually valid assets exceed the aggregate 128 MiB limit by
+  // one byte. Replace the encoded payloads, retaining the real chain schema.
+  t3k::Processor source;
+  for (int i = 0; i < 3; ++i) source.loadCatalogAsset(modelBytes, true, true);
+  source.setGpuRequested(true);
+  require(source.setGpuDelayChoice(false, GpuDelayChoice::lower) &&
+              source.setGpuDelayChoice(true, GpuDelayChoice::lower),
+          "Could not make the rejected delay preferences");
+  const auto smallState = source.serialize_plugin_state();
+  constexpr std::size_t aggregateLimit = 128ULL * 1024 * 1024;
+  std::vector<uint8_t> inflated(modelBytes);
+  inflated.resize(aggregateLimit / 3 + 1, ' ');
+  std::vector<uint8_t> oversized;
+  oversized.reserve(smallState.size() + 3 * (inflated.size() - modelBytes.size()));
+  std::size_t cursor = 0;
+  for (int i = 0; i < 3; ++i) {
+    const auto found = std::search(smallState.begin() + cursor, smallState.end(),
+                                   modelBytes.begin(), modelBytes.end());
+    require(found != smallState.end() && found - smallState.begin() >= 4,
+            "Could not locate the serialized model payload");
+    const auto offset = static_cast<std::size_t>(found - smallState.begin());
+    require(smallState[offset - 4] == modelBytes.size() % 256,
+            "Serialized model length was unexpected");
+    oversized.insert(oversized.end(), smallState.begin() + cursor, smallState.begin() + offset - 4);
+    const auto length = static_cast<uint32_t>(inflated.size());
+    for (unsigned shift = 0; shift < 32; shift += 8)
+      oversized.push_back(static_cast<uint8_t>(length >> shift));
+    oversized.insert(oversized.end(), inflated.begin(), inflated.end());
+    cursor = offset + modelBytes.size();
+  }
+  oversized.insert(oversized.end(), smallState.begin() + cursor, smallState.end());
+  require(3 * inflated.size() > aggregateLimit,
+          "Aggregate size control did not cross the rig limit");
+
+  pulp::format::HeadlessHost host(createTone3000);
+  auto& playing = static_cast<t3k::Processor&>(*host.processor());
+  playing.loadCatalogAsset(modelBytes, true, false);
+  auto firstSettings = playing.blockSettings(0).value();
+  firstSettings.mix = .35f;
+  require(playing.setBlockSettings(0, firstSettings), "Could not seed the undo history");
+  auto secondSettings = firstSettings;
+  secondSettings.output = .7f;
+  require(playing.setBlockSettings(0, secondSettings) && playing.undoChain() &&
+              playing.blockSettings(0)->mix == .35f &&
+              playing.blockSettings(0)->output == firstSettings.output,
+          "Could not seed distinguishable undo and redo history");
+  const auto historyBefore = playing.historyAvailability();
+  require(historyBefore.first && historyBefore.second,
+          "Rejected-restore control needs both history directions");
+  pulp::format::HeadlessHost cpuReference(createTone3000);
+  auto& cpuRig = static_cast<t3k::Processor&>(*cpuReference.processor());
+  cpuRig.loadCatalogAsset(modelBytes, true, false);
+  require(cpuRig.setBlockSettings(0, *playing.blockSettings(0)),
+          "Could not align the wet CPU reference settings");
+  cpuReference.prepare(48000, 128, 2, 2);
+  host.prepare(48000, 128, 2, 2);
+  playing.setGpuRequested(true);
+  host.release();
+  host.prepare(48000, 128, 2, 2);
+  require(playing.gpuStatus().gpuStages == 1 && playing.latency_samples() == 384,
+          "Could not start the playing A1 GPU stage for restore rejection");
+  playing.setGpuRequested(false);
+  require(playing.setGpuDelayChoice(false, GpuDelayChoice::lower),
+          "Could not set the pending A1 delay");
+  pulp::audio::Buffer<float> warmInput(2, 128), warmActual(2, 128), warmReference(2, 128);
+  pulp::format::ProcessContext warmContext;
+  warmContext.sample_rate = 48000;
+  warmContext.num_samples = 128;
+  warmContext.process_mode = pulp::format::ProcessMode::Realtime;
+  warmContext.render_speed_hint = pulp::format::RenderSpeedHint::Realtime;
+  std::array<float, 384> warmLag{};
+  std::size_t warmAt = 0;
+  unsigned warmBlock = 0;
+  const auto checkWet = [&] {
+    for (unsigned i = 0; i < 128; ++i)
+      warmInput.channel(0)[i] = warmInput.channel(1)[i] =
+          .08f * std::sin((warmBlock * 128 + i) * .0193f);
+    const auto started = std::chrono::steady_clock::now();
+    const auto in = std::as_const(warmInput).view();
+    auto actual = warmActual.view(), reference = warmReference.view();
+    host.process(actual, in, warmContext);
+    cpuReference.process(reference, in, warmContext);
+    double energy = 0, peakError = 0;
+    for (unsigned i = 0; i < 128; ++i) {
+      const float delayed = warmLag[warmAt];
+      warmLag[warmAt] = warmReference.channel(0)[i];
+      warmAt = (warmAt + 1) % warmLag.size();
+      if (warmBlock < 100) continue;
+      const double wet = warmActual.channel(0)[i];
+      energy += wet * wet;
+      peakError = std::max(peakError, std::abs(wet - delayed));
+    }
+    if (warmBlock >= 100)
+      require(energy > 1e-8 && peakError < 1e-4,
+              "Rejected aggregate restore lost the playing wet delay history");
+    ++warmBlock;
+    std::this_thread::sleep_until(started + std::chrono::milliseconds(4));
+  };
+  for (unsigned block = 0; block < 120; ++block) checkWet();
+  const auto deliveredBefore = playing.gpuStatus().gpuBlocks;
+  require(deliveredBefore > 50, "Rejected-restore control never delivered GPU wet audio");
+  const auto before = playing.serialize_plugin_state();
+  const auto generation = playing.restoreGeneration();
+  const auto identity = playing.catalogReplaceTarget(0)->identity.lock();
+  const auto assertUnchanged = [&] {
+    const auto delay = playing.gpuDelayState();
+    require(playing.serialize_plugin_state() == before &&
+                playing.historyAvailability() == historyBefore &&
+                playing.restoreGeneration() == generation &&
+                playing.catalogReplaceTarget(0)->identity.lock() == identity &&
+                playing.gpuStatus().pendingGpuSwitch && playing.gpuStatus().gpuStages == 1 &&
+                playing.gpuStatus().gpuBlocks >= deliveredBefore &&
+                playing.latency_samples() == 384 &&
+                delay.a1 == GpuDelayChoice::lower && delay.a2 == GpuDelayChoice::safer,
+            "Rejected aggregate restore changed the playing or pending state");
+  };
+  require(!playing.deserialize_plugin_state(oversized),
+          "Host plugin-state restore accepted an oversized aggregate rig");
+  assertUnchanged();
+  checkWet();
+
+  const auto preset = std::filesystem::temp_directory_path() /
+      ("tone3000-v9-oversized-" + std::to_string(
+          std::chrono::steady_clock::now().time_since_epoch().count()) + ".tonepreset");
+  playing.savePreset(preset);
+  std::ifstream presetFile(preset, std::ios::binary);
+  const std::vector<uint8_t> smallPreset{std::istreambuf_iterator<char>(presetFile), {}};
+  require(smallPreset.size() >= before.size() &&
+              std::equal(before.rbegin(), before.rend(), smallPreset.rbegin()),
+          "Preset did not embed the expected rig state");
+  {
+    std::ofstream output(preset, std::ios::binary | std::ios::trunc);
+    output.write(reinterpret_cast<const char*>(smallPreset.data()),
+                 static_cast<std::streamsize>(smallPreset.size() - before.size()));
+    output.write(reinterpret_cast<const char*>(oversized.data()),
+                 static_cast<std::streamsize>(oversized.size()));
+  }
+  bool refusedPreset = false;
+  try { playing.loadPreset(preset); }
+  catch (const std::runtime_error&) { refusedPreset = true; }
+  std::filesystem::remove(preset);
+  require(refusedPreset, "Preset restore accepted an oversized aggregate rig");
+  assertUnchanged();
+  checkWet();
+  host.release();
+  host.prepare(48000, 128, 2, 2);
+  require(!playing.gpuStatus().gpuStages && !playing.latency_samples() &&
+              !playing.gpuStatus().pendingGpuSwitch,
+          "Rejected restore changed the engine selected by the next prepare");
+  require(playing.undoChain() && playing.blockSettings(0)->mix != firstSettings.mix &&
+              playing.redoChain() && playing.blockSettings(0)->mix == firstSettings.mix &&
+              playing.redoChain() && playing.blockSettings(0)->output == secondSettings.output,
+          "Rejected restore changed the saved undo or redo snapshots");
+
+  // A download carries the generation alongside the weak asset identity.
+  // A control-only restore keeps that identity but invalidates the download.
+  const auto verifyStale = [&](bool presetRestore, bool modelStep) {
+    const auto target = playing.catalogReplaceTarget(0).value();
+    const auto beforeRestore = playing.restoreGeneration();
+    if (presetRestore) {
+      const auto path = std::filesystem::temp_directory_path() /
+          ("tone3000-v9-preference-" + std::to_string(
+              std::chrono::steady_clock::now().time_since_epoch().count()) + ".tonepreset");
+      playing.savePreset(path);
+      playing.loadPreset(path);
+      std::filesystem::remove(path);
+    } else {
+      t3k::Processor preferences;
+      preferences.loadCatalogAsset(modelBytes, true, false);
+      require(preferences.setBlockSettings(0, *playing.blockSettings(0)),
+              "Could not keep the host preference restore DSP-compatible");
+      preferences.setGpuRequested(true);
+      require(playing.deserialize_plugin_state(preferences.serialize_plugin_state()),
+              "Preference-only host restore was refused");
+    }
+    require(playing.catalogReplaceTarget(0)->identity.lock() == target.identity.lock() &&
+                playing.restoreGeneration() != beforeRestore,
+            "Preference-only restore did not retain the playing model and advance control generation");
+    bool refused = false;
+    try {
+      playing.loadCatalogAsset(modelBytes, true, false, target,
+          {.model = modelStep ? "next catalog model" : "replacement"});
+    } catch (const std::runtime_error&) { refused = true; }
+    require(refused && playing.catalogReplaceTarget(0)->identity.lock() == target.identity.lock(),
+            "A pre-restore catalog completion installed over a retained stage");
+  };
+  verifyStale(false, false);
+  verifyStale(true, true);
+  std::cout << "V9 rejected host/preset aggregate restore and stale catalog replacement/model step passed\n";
+#else
+  (void)a1Model;
+  throw std::runtime_error("V9 restore control requires a preview build");
+#endif
+}
+
+void checkPreviewRecallWetV9(const char* a1Model) {
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  std::ifstream modelFile(a1Model, std::ios::binary);
+  const std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(modelFile), {}};
+  require(!bytes.empty(), "V9 wet recall needs A1 model bytes");
+  pulp::format::HeadlessHost host(createTone3000), cpu(createTone3000), metadata(createTone3000);
+  auto& playing = static_cast<t3k::Processor&>(*host.processor());
+  playing.loadCatalogAsset(bytes, true, false);
+  host.prepare(48000, 128, 2, 2);
+  playing.setGpuRequested(true);
+  host.release();
+  host.prepare(48000, 128, 2, 2);
+  require(playing.gpuStatus().gpuStages == 1 && playing.latency_samples() == 384,
+          "V9 recall did not start A1 GPU with its reported latency");
+  static_cast<t3k::Processor&>(*cpu.processor()).loadCatalogAsset(bytes, true, false);
+  cpu.prepare(48000, 128, 2, 2);
+  auto& metadataRig = static_cast<t3k::Processor&>(*metadata.processor());
+  metadataRig.loadCatalogAsset(bytes, true, false, {}, {.tone = "New title"});
+  metadataRig.setGpuRequested(true);
+  const auto metadataState = metadata.save_state();
+  const auto identity = playing.catalogReplaceTarget(0)->identity.lock();
+  pulp::audio::Buffer<float> input(2, 128), actual(2, 128), reference(2, 128);
+  pulp::format::ProcessContext context;
+  context.sample_rate = 48000;
+  context.num_samples = 128;
+  context.process_mode = pulp::format::ProcessMode::Realtime;
+  context.render_speed_hint = pulp::format::RenderSpeedHint::Realtime;
+  std::array<float, 384> lag{};
+  std::size_t lagAt = 0;
+  uint64_t priorGpuBlocks = 0;
+  for (unsigned block = 0; block < 160; ++block) {
+    if (block == 90 || block == 100 || block == 101 || block == 111) {
+      require(host.load_state(metadataState), "Metadata/preference recall was refused");
+      require(playing.catalogReplaceTarget(0)->identity.lock() == identity &&
+                  playing.latency_samples() == 384 && playing.gpuStatus().gpuStages == 1 &&
+                  playing.gpuStatus().gpuBlocks >= priorGpuBlocks,
+              "Metadata or repeated recall restarted the playing A1 GPU stage");
+      if (block == 90) require(playing.blockNames(0).tone == "New title", "Metadata was lost");
+      if (block == 111)
+        require(!playing.gpuStatus().pendingGpuSwitch,
+                "Recalling the original preference did not cancel a pending CPU request");
+    }
+    if (block == 110) {
+      playing.setGpuRequested(false);
+      require(playing.gpuStatus().pendingGpuSwitch && playing.latency_samples() == 384,
+              "Cancelled GPU request changed the playing stage before recall");
+    }
+    for (unsigned i = 0; i < 128; ++i)
+      input.channel(0)[i] = input.channel(1)[i] =
+          .08f * std::sin((block * 128 + i) * .0193f);
+    const auto started = std::chrono::steady_clock::now();
+    const auto in = std::as_const(input).view();
+    auto out = actual.view(), dry = reference.view();
+    host.process(out, in, context);
+    cpu.process(dry, in, context);
+    double energy = 0, peakError = 0;
+    for (unsigned i = 0; i < 128; ++i) {
+      const float delayed = lag[lagAt];
+      lag[lagAt] = reference.channel(0)[i];
+      lagAt = (lagAt + 1) % lag.size();
+      if (block < 80) continue;
+      const double wet = actual.channel(0)[i];
+      energy += wet * wet;
+      peakError = std::max(peakError, std::abs(wet - delayed));
+    }
+    if (block >= 80)
+      require(energy > 1e-8 && peakError < 1e-4,
+              "Metadata, repeated or cancelled recall lost aligned wet history");
+    priorGpuBlocks = playing.gpuStatus().gpuBlocks;
+    std::this_thread::sleep_until(started + std::chrono::milliseconds(4));
+  }
+  require(priorGpuBlocks > 100, "Wet recall control never delivered enough GPU blocks");
+
+  // A genuine model change can start a fresh stage. On refusal, its newly
+  // published CPU rig must carry zero latency and render its own wet signal.
+  auto alternate = nlohmann::json::parse(bytes.begin(), bytes.end());
+  alternate["weights"][0] = .125f;
+  const auto text = alternate.dump();
+  const std::vector<uint8_t> changed(text.begin(), text.end());
+  pulp::format::HeadlessHost replacement(createTone3000), changedCpu(createTone3000);
+  auto& newRig = static_cast<t3k::Processor&>(*replacement.processor());
+  newRig.loadCatalogAsset(changed, true, false);
+  newRig.setGpuRequested(true);
+  static_cast<t3k::Processor&>(*changedCpu.processor()).loadCatalogAsset(changed, true, false);
+  changedCpu.prepare(48000, 128, 2, 2);
+  {
+    pulp::gpu_audio::ScopedGpuAudioForce force(pulp::gpu_audio::GpuAudioForce::Unavailable);
+    require(force.engaged() && host.load_state(replacement.save_state()),
+            "Could not force the new-model GPU refusal");
+    require(!playing.gpuStatus().gpuStages && !playing.latency_samples() &&
+                playing.gpuStatus().cpuStages == 1,
+            "Refused replacement published its new CPU rig before zero latency");
+  }
+  unsigned audible = 0;
+  for (unsigned block = 0; block < 64; ++block) {
+    for (unsigned i = 0; i < 128; ++i)
+      input.channel(0)[i] = input.channel(1)[i] =
+          .08f * std::sin((block * 128 + i) * .017f);
+    const auto in = std::as_const(input).view();
+    auto out = actual.view(), dry = reference.view();
+    host.process(out, in, context);
+    changedCpu.process(dry, in, context);
+    if (block < 32) continue;
+    double peakError = 0, energy = 0;
+    for (unsigned i = 0; i < 128; ++i) {
+      peakError = std::max(peakError, std::abs(static_cast<double>(actual.channel(0)[i]) -
+                                               reference.channel(0)[i]));
+      energy += static_cast<double>(actual.channel(0)[i]) * actual.channel(0)[i];
+    }
+    // The output high-pass retains the prior playing history across a model
+    // change; a fresh CPU processor cannot be sample-exact immediately.
+    require(energy > 1e-8 && peakError < .01 && !playing.latency_samples(),
+            "Refused new-model restore was silent, delayed or changed its wet CPU output");
+    audible += std::ranges::any_of(actual.channel(0), [](float value) {
+      return std::abs(value) > 1e-6f;
+    });
+  }
+  require(audible >= 24, "Refused new-model restore stayed silent");
+
+  // Merge alignment remains in the in-memory rig after the merge is removed,
+  // but the inactive offset is not part of the saved branch state.
+  pulp::format::HeadlessHost branched(createTone3000);
+  auto& branch = static_cast<t3k::Processor&>(*branched.processor());
+  const std::array<uint8_t, 12> emptyBranch{'T','3','R','8', 0,0,0,0, 1,0,0,0};
+  require(branch.deserialize_plugin_state(emptyBranch), "Could not seed the branched recall");
+  branch.loadCatalogAsset(bytes, true, true);
+  require(branch.createMerge(0) && branch.setMergeAlignment({true, .75f}) &&
+              branch.removeMerge() && branch.chainRouting().branched &&
+              !branch.chainRouting().merged,
+          "Could not retain an inactive merge offset");
+  branched.prepare(48000, 128, 2, 2);
+  const auto branchState = branched.save_state();
+  const auto branchIdentity = branch.catalogReplaceTarget(0)->identity.lock();
+  require(branched.load_state(branchState) &&
+              branch.catalogReplaceTarget(0)->identity.lock() == branchIdentity &&
+              branched.save_state() == branchState,
+          "Inactive merge offset restarted a prepared branched stage");
+  pulp::format::HeadlessHost freshBranch(createTone3000);
+  auto& fresh = static_cast<t3k::Processor&>(*freshBranch.processor());
+  require(freshBranch.load_state(branchState) && branch.createMerge(0) &&
+              fresh.createMerge(0),
+          "Could not recreate the merge after branch recall");
+  const auto recalledAlignment = branch.mergeAlignment();
+  const auto freshAlignment = fresh.mergeAlignment();
+  require(recalledAlignment && freshAlignment &&
+              recalledAlignment->enabled == freshAlignment->enabled &&
+              recalledAlignment->offset == freshAlignment->offset &&
+              recalledAlignment->offset == .5f,
+          "Branch recall retained an unsaved inactive merge offset");
+  std::cout << "V9 metadata/repeated/cancelled and inactive-merge recall kept DSP history; "
+               "refused new model used CPU\n";
+#else
+  (void)a1Model;
+  throw std::runtime_error("V9 wet recall requires a preview build");
+#endif
+}
+
 void checkA2PreviewProbe(bool requireMatched) {
 #if T3K_HAS_A2_PROVIDER_API && defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
   const auto bytes = t3k::fixtures::a2SignalBytes();
@@ -3207,6 +3653,38 @@ void checkA2PreviewWetMatched() {
   const auto identity = t3k::currentA2RecordId(t3k::A2CalibrationKind::Full);
   require(!t3k::a2::previewDigest(identity).empty(),
           "Wet A2 replay requires the matching M3 Full record");
+  const auto document = nlohmann::json::parse(bytes.begin(), bytes.end());
+  auto cpuModel = nam::get_dsp(document);
+  require(cpuModel != nullptr, "Consent control needs a real CPU model");
+  const auto consentControl = [&](bool occupied) {
+    std::array<t3k::A2GpuLease, t3k::A2GpuLease::capacity> leases;
+    if (occupied)
+      for (auto& lease : leases) {
+        lease = t3k::A2GpuLease::acquire();
+        require(static_cast<bool>(lease), "Could not occupy A2 slots for consent control");
+      }
+    t3k::a2::Host refused;
+    refused.select(t3k::a2::SelectedTier{t3k::A2Model::Kind::Full, 1});
+    auto config = t3k::a2::providerConfig;
+    config.lead = t3k::gpuLeadBlocks(true, GpuDelayChoice::safer);
+    const auto node = refused.prepare(48000, 128, 1.0f, *cpuModel, bytes, config, nullptr, false);
+    const auto status = refused.status(nullptr);
+    require(!node && !refused.admitted() && refused.admissionId().empty() &&
+                status.reason == "no_record" && !status.providerActive &&
+                status.worker == t3k::A2WorkerMode::none,
+            "Non-empty A2 model reached a lease, factory or worker without consent");
+  };
+  consentControl(false);
+  consentControl(true);
+  {
+    t3k::a2::Host admitted;
+    admitted.select(t3k::a2::SelectedTier{t3k::A2Model::Kind::Full, 1});
+    auto config = t3k::a2::providerConfig;
+    config.lead = t3k::gpuLeadBlocks(true, GpuDelayChoice::safer);
+    auto node = admitted.prepare(48000, 128, 1.0f, *cpuModel, bytes, config, nullptr, true);
+    require(node && admitted.admitted() && admitted.status(node.get()).providerActive,
+            "Matching model with consent did not reach the A2 provider");
+  }
   t3k::NamStage cpu, lower, safer;
   for (auto* stage : {&cpu, &lower, &safer}) stage->load(bytes);
   cpu.prepare(48000, 128, 1.0f);
@@ -3216,7 +3694,8 @@ void checkA2PreviewWetMatched() {
                 false, false, 128, nullptr, 2, true);
   std::cout << "M3 Full Lower: prepared=" << lower.a2Prepared()
             << " latency=" << lower.latencySamples()
-            << " reason=" << lower.a2Status().reason << '\n';
+            << " reason=" << lower.a2Status().reason
+            << " (direct refusal has no reserve; Processor carries a 512-sample CPU reserve)\n";
   require(!lower.a2Prepared() && lower.latencySamples() == 0 &&
               lower.a2Status().reason == "preview_delay_unavailable",
           "M3 Full Lower did not refuse the measured 48 kHz/128 cell on CPU");
@@ -3232,7 +3711,14 @@ void checkA2PreviewWetMatched() {
   std::size_t lagAt = 0;
   double delayedError = 0, dryError = 0, wetEnergy = 0;
   unsigned refusedWetBlocks = 0;
-  for (unsigned block = 0; block < 400; ++block) {
+  std::uint64_t priorSaferStamp = 0, gpuBeforeForcedGap = 0, gpuAtForcedGap = 0;
+  std::uint64_t fallbackBeforeFinalLiveBlock = 0;
+  unsigned protectedWetWindows = 0;
+  bool sawWarmingLabel = false, sawReserveLabel = false;
+  int firstQueuedTailBlock = -1;
+  bool reserveGpuCaptured = false;
+  std::uint64_t gpuAtReserve = 0;
+  for (unsigned block = 0; block < 640; ++block) {
     for (unsigned i = 0; i < 128; ++i) {
       const auto sample = .08f * std::sin((block * 128 + i) * .017f);
       cpu.input()[i] = lower.input()[i] = safer.input()[i] = sample;
@@ -3240,9 +3726,31 @@ void checkA2PreviewWetMatched() {
     const auto started = std::chrono::steady_clock::now();
     const auto stamp = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(started.time_since_epoch()).count());
-    safer.beginA2Callback(stamp, 128, true, true, false);
+    if (block == 399) {
+      const auto before = safer.gpuDelivery();
+      gpuBeforeForcedGap = before.gpu_blocks;
+      fallbackBeforeFinalLiveBlock = before.cpu_fallback_blocks;
+    }
+    if (block == 400) {
+      const auto immediatelyBeforeGap = safer.a2CallbackDelivery();
+      gpuAtForcedGap = immediatelyBeforeGap.gpuBlocks;
+      require(immediatelyBeforeGap.live && !immediatelyBeforeGap.protectedAudio &&
+                  immediatelyBeforeGap.gpuBlocks > gpuBeforeForcedGap &&
+                  immediatelyBeforeGap.fallbackBlocks == fallbackBeforeFinalLiveBlock,
+              "Full Safer was not delivering live GPU audio at the injected callback");
+    }
+    const auto callbackStamp = block == 400 ? priorSaferStamp + 1 : stamp;
+    safer.beginA2Callback(callbackStamp, 128, true, true, false);
+    if (block == 400)
+      require(safer.a2CallbackDelivery().protectedAudio &&
+                  !safer.a2CallbackDelivery().live &&
+                  !t3k::NamStageTestAccess::a2MaySubmit(safer),
+              "Forced callback gap did not immediately protect the A2 stream");
+    priorSaferStamp = callbackStamp;
     const auto* reference = cpu.process(128, cpuProtection, 128);
     const auto* refused = lower.process(128, lowerProtection, 128);
+    const bool reservePlayed = t3k::NamStageTestAccess::reserveSelected(safer);
+    const auto gpuBeforeSaferRender = safer.gpuDelivery().gpu_blocks;
     const auto* admitted = safer.process(128, saferProtection, 128);
     if (block == 0 || block == 1 || block == 10 || block == 50 ||
         block == 100 || block == 200) {
@@ -3255,6 +3763,7 @@ void checkA2PreviewWetMatched() {
                 << " fallback=" << delivery.cpu_fallback_blocks << '\n';
     }
     bool refusedWet = false;
+    double windowEnergy = 0, windowPeakError = 0;
     for (unsigned i = 0; i < 128; ++i) {
       require(refused[i] == reference[i],
               "Refused Lower changed the undelayed wet CPU waveform");
@@ -3268,12 +3777,74 @@ void checkA2PreviewWetMatched() {
       delayedError += aligned * aligned;
       dryError += unaligned * unaligned;
       wetEnergy += static_cast<double>(admitted[i]) * admitted[i];
+      windowEnergy += static_cast<double>(admitted[i]) * admitted[i];
+      windowPeakError = std::max(windowPeakError, std::abs(aligned));
+    }
+    if (block >= 100)
+      require(windowEnergy > 1e-8 && windowPeakError < 1e-4,
+              "A2 Full post-priming wet window was silent or lost its delay history");
+    if (block >= 400) {
+      const auto delivery = safer.a2CallbackDelivery();
+      require(delivery.protectedAudio && !delivery.live &&
+                  !t3k::NamStageTestAccess::a2MaySubmit(safer),
+              "Full Safer resumed timed GPU submission after the forced callback gap");
+      if (firstQueuedTailBlock < 0 && delivery.gpuBlocks > gpuAtForcedGap) {
+        firstQueuedTailBlock = static_cast<int>(block);
+        std::cout << "M3 Full queued tail first block " << block
+                  << ": GPU " << gpuAtForcedGap << " -> " << delivery.gpuBlocks
+                  << ", fallback " << delivery.fallbackBlocks
+                  << ", protected=" << delivery.protectedAudio
+                  << ", live=" << delivery.live
+                  << ", new timed submissions allowed="
+                  << t3k::NamStageTestAccess::a2MaySubmit(safer) << '\n';
+      }
+      t3k::Processor::GpuStatus pathStatus{};
+      pathStatus.requested = true;
+      pathStatus.latencySamples = safer.latencySamples();
+      pathStatus.dropoutBlocks = saferProtection.dropouts.load();
+      pathStatus.noteA2Path(safer);
+      const auto stageStatus = safer.a2Status();
+      pathStatus.noteA2(stageStatus, 0);
+      pathStatus.addGpuStage(safer.gpuTransportStatus(), safer.gpuDelivery(), &stageStatus);
+      const auto label = t3k::describeGpuStatus(pathStatus, t3k::GpuStatusDetail::Summary);
+      if (!reservePlayed) {
+        require(pathStatus.a2QueuedGpuTail && !pathStatus.a2CpuReserve,
+                "Warming wet output was labeled as the completed CPU reserve");
+        require(label.starts_with("GPU + CPU fallback"),
+                "Warming A2 tail claimed CPU-only audio");
+        sawWarmingLabel = true;
+      } else {
+        require(pathStatus.a2CpuReserve && !pathStatus.a2QueuedGpuTail,
+                "Played CPU reserve was labeled as a queued GPU tail");
+        require(label.starts_with("CPU fallback"),
+                "Completed A2 reserve did not report CPU fallback");
+        require(delivery.gpuBlocks == gpuBeforeSaferRender,
+                "GPU output was selected during the first CPU reserve render");
+        sawReserveLabel = true;
+        if (!reserveGpuCaptured) {
+          reserveGpuCaptured = true;
+          gpuAtReserve = gpuBeforeSaferRender;
+        } else require(delivery.gpuBlocks == gpuAtReserve,
+                     "GPU output selection continued after the CPU reserve took over");
+      }
     }
     refusedWetBlocks += refusedWet;
+    protectedWetWindows += block >= 400;
+    if (block == 399) {
+      require(safer.gpuDelivery().gpu_blocks > gpuBeforeForcedGap &&
+                  safer.gpuDelivery().cpu_fallback_blocks == fallbackBeforeFinalLiveBlock &&
+                  safer.gpuDelivery().gpu_blocks >= 300 &&
+                  !t3k::NamStageTestAccess::reserveSelected(safer),
+              "Full Safer did not deliver GPU audio before the forced late callback");
+    }
     std::this_thread::sleep_until(started + std::chrono::milliseconds(4));
   }
   const auto delivered = safer.gpuDelivery();
   std::cout << "M3 Full wet diagnostic: GPU " << delivered.gpu_blocks
+            << " (at stop " << gpuAtForcedGap << ", queued tail "
+            << (delivered.gpu_blocks >= gpuAtForcedGap
+                    ? delivered.gpu_blocks - gpuAtForcedGap : 0) << ", first block "
+            << firstQueuedTailBlock << ", new timed submissions allowed 0)"
             << ", CPU fallback " << delivered.cpu_fallback_blocks
             << ", refused wet " << refusedWetBlocks << ", energy " << wetEnergy
             << ", aligned error " << delayedError << ", dry error " << dryError
@@ -3281,9 +3852,96 @@ void checkA2PreviewWetMatched() {
   require(refusedWetBlocks >= 300 && delivered.gpu_blocks > 0 && wetEnergy > 1e-5 &&
               delayedError < dryError * .9,
           "Admitted Safer did not deliver aligned, non-dry GPU wet audio");
+  const auto forcedLate = safer.a2Status().earlyCallback;
+  require(protectedWetWindows == 240 && forcedLate.observed_ns == 1 &&
+              forcedLate.required_ns > 1 && delivered.gpu_blocks >= gpuAtForcedGap &&
+              sawWarmingLabel && sawReserveLabel && reserveGpuCaptured &&
+              delivered.gpu_blocks == gpuAtReserve &&
+              t3k::NamStageTestAccess::reserveSelected(safer) &&
+              saferProtection.protectedCpuBlocks.load() > 0,
+          "Full Safer did not move from delivered GPU audio to protected CPU reserve");
+  // Lite Lower is admitted at this M3 cell but can miss a deadline before
+  // an injected callback. Check its honest GPU-or-CPU path and every wet
+  // window without assuming a particular scheduling outcome.
+  t3k::NamStage liteCpu, liteLower;
+  liteCpu.load(bytes);
+  liteLower.load(bytes);
+  liteCpu.prepare(48000, 128, 0.0f);
+  auto liteConfig = t3k::a2::providerConfig;
+  liteConfig.lead = t3k::gpuLeadBlocks(true, GpuDelayChoice::lower);
+  liteLower.prepare(48000, 128, 0.0f, bytes, 48000, liteConfig,
+                    false, false, 128, nullptr, 2, true);
+  require(liteLower.a2Prepared() && liteLower.latencySamples() == 512,
+          "M3 Lite Lower was not admitted with its 512-sample reserve");
+  t3k::GpuRigProtection liteCpuProtection, liteProtection;
+  std::array<float, 512> liteLag{};
+  std::size_t liteAt = 0;
+  unsigned liteWetWindows = 0, handoffExtra = 0;
+  decltype(liteLower.a2CallbackDelivery()) liteTerminal{};
+  bool liteTerminalReady = false, liteTerminalReserve = false;
+  std::uint64_t liteTerminalProtected = 0;
+  for (unsigned block = 0; block < 464; ++block) {
+    if (block >= 400) {
+      const auto delivery = liteLower.a2CallbackDelivery();
+      const bool reserve = t3k::NamStageTestAccess::reserveSelected(liteLower);
+      const auto protectedBlocks = liteProtection.protectedCpuBlocks.load();
+      if (delivery.live || (reserve && protectedBlocks > 0)) {
+        liteTerminal = delivery;
+        liteTerminalReserve = reserve;
+        liteTerminalProtected = protectedBlocks;
+        liteTerminalReady = true;
+        break;
+      }
+    }
+    for (unsigned i = 0; i < 128; ++i)
+      liteCpu.input()[i] = liteLower.input()[i] =
+          .08f * std::sin((block * 128 + i) * .017f);
+    const auto started = std::chrono::steady_clock::now();
+    const auto actualStamp = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(started.time_since_epoch()).count());
+    liteLower.beginA2Callback(actualStamp, 128, true, true, false);
+    const auto* dry = liteCpu.process(128, liteCpuProtection, 128);
+    const auto* wet = liteLower.process(128, liteProtection, 128);
+    double energy = 0, peakError = 0;
+    for (unsigned i = 0; i < 128; ++i) {
+      const float delayed = liteLag[liteAt];
+      liteLag[liteAt] = dry[i];
+      liteAt = (liteAt + 1) % liteLag.size();
+      if (block < 100) continue;
+      const double value = wet[i];
+      energy += value * value;
+      peakError = std::max(peakError, std::abs(value - delayed));
+    }
+    if (block >= 100) {
+      require(energy > 1e-8 && peakError < 1e-4,
+              "A2 Lite Lower GPU-or-CPU window was silent or lost its delay history");
+      ++liteWetWindows;
+    }
+    handoffExtra += block >= 400;
+    std::this_thread::sleep_until(started + std::chrono::milliseconds(4));
+  }
+  if (!liteTerminalReady) {
+    liteTerminal = liteLower.a2CallbackDelivery();
+    liteTerminalReserve = t3k::NamStageTestAccess::reserveSelected(liteLower);
+    liteTerminalProtected = liteProtection.protectedCpuBlocks.load();
+  }
+  const auto liteDelivery = liteLower.gpuDelivery();
+  const auto liteStatus = liteLower.a2Status();
+  std::cout << "M3 Lite Lower actual path: GPU " << liteDelivery.gpu_blocks
+            << ", fallback " << liteDelivery.cpu_fallback_blocks
+            << ", protected " << liteTerminalProtected
+            << ", reserve " << liteTerminalReserve << ", live " << liteTerminal.live
+            << ", extra " << handoffExtra << ", reason " << liteStatus.reason << '\n';
+  require(liteWetWindows >= 300 &&
+              ((liteTerminal.live && liteTerminal.gpuBlocks > 0) ||
+               (liteTerminalReserve && liteTerminalProtected > 0 &&
+                !liteStatus.reason.empty())),
+          "Lite Lower status did not describe its rendered GPU or protected CPU path");
   std::cout << "M3 Full wet preview: Safer GPU blocks " << delivered.gpu_blocks
             << ", Lower CPU wet blocks " << refusedWetBlocks
-            << ", aligned error " << delayedError << ", dry error " << dryError << '\n';
+            << ", aligned error " << delayedError << ", dry error " << dryError
+            << "; Full Safer protected windows " << protectedWetWindows
+            << "; Lite Lower GPU-or-CPU wet windows " << liteWetWindows << '\n';
 #else
   throw std::runtime_error("Wet A2 replay requires a preview provider build");
 #endif
@@ -3309,9 +3967,27 @@ int main(int argc, char** argv) {
       return 1;
     }
   }
-  if (argc == 3 && std::string_view(argv[1]) == "--verify-gpu-delay-preview") {
+  if ((argc == 3 || argc == 4) && std::string_view(argv[1]) == "--verify-gpu-delay-preview") {
     try {
-      checkPreviewGpuDelay(argv[2]);
+      checkPreviewGpuDelay(argv[2], argc == 4 ? std::string_view(argv[3]) : std::string_view{});
+      return 0;
+    } catch (const std::exception& error) {
+      std::cerr << error.what() << '\n';
+      return 1;
+    }
+  }
+  if (argc == 3 && std::string_view(argv[1]) == "--verify-preview-restore-v9") {
+    try {
+      checkPreviewRestoreV9(argv[2]);
+      return 0;
+    } catch (const std::exception& error) {
+      std::cerr << error.what() << '\n';
+      return 1;
+    }
+  }
+  if (argc == 3 && std::string_view(argv[1]) == "--verify-preview-recall-wet-v9") {
+    try {
+      checkPreviewRecallWetV9(argv[2]);
       return 0;
     } catch (const std::exception& error) {
       std::cerr << error.what() << '\n';

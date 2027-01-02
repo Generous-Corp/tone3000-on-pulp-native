@@ -12,7 +12,15 @@ MacBookPro18,4 with macOS build 26C62 because of a measured audio-gap risk,
 and the status line names that reason.
 Restoring the same rig with a different saved GPU preference or delay while
 audio is prepared also keeps its playing stage and delay until the next host
-prepare. The compact status line shows the running engine and a pending marker.
+prepare. A metadata-only recall, repeated recall, or cancelled request keeps
+the playing DSP history. A rejected host or preset restore leaves both the
+playing stage and pending choices unchanged. The compact status line shows the
+running engine and a pending marker.
+
+After a late GPU block, TONE3000 switches to the CPU. For a short moment while
+the CPU path warms up, already-finished GPU audio may still play; the status
+shows **GPU + CPU fallback** until the reserve takes over, then **CPU fallback**.
+A future Pulp SDK interface will allow a clean cut without this queued tail.
 
 The preview bundles these three real records:
 
@@ -29,7 +37,7 @@ turns A2 GPU off until that Mac and build have been measured again.
 Settings has an **Experimental GPU** delay group. A1 offers Safer (384 samples)
 and Lower (256); A2 Lite and Full offer Safer (768) and Lower (512). Safer is
 the default. **Reset to safe** restores both defaults. A request is saved with
-the session and applies when the host next prepares audio after a stop or edit.
+the session and applies when the host next prepares audio after a stop.
 The playing latency changes with the prepared path. A rejected Lower request
 stays selected, plays on the CPU, and suggests Safer; TONE3000 does not change
 the choice silently. The status line reports the actual CPU or GPU path, delay
@@ -42,3 +50,4 @@ cell using the bundled record. Preview admission does not create a qualified
 calibration or timing approval. The strict qualification path retains its
 separate compiled approvals and checks. Strict builds do not show the preview
 delay group, save its choices, or change their fixed A1 and A2 leads.
+Strict restores reject preview delay tags, including truncated tags.

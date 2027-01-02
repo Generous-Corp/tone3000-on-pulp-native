@@ -209,6 +209,15 @@ public:
     return gpu_ && !a2_.admitted() && gpu_->reserveOnly_;
   }
   bool a2Prepared() const noexcept { return gpu_ && a2_.admitted(); }
+  bool a2QueuedGpuTail() const noexcept {
+    return a2Prepared() && gpu_->reportedPath_.load(std::memory_order_acquire) ==
+        GpuNam::Path::Warming;
+  }
+  bool a2CpuReserve() const noexcept {
+    if (!a2Prepared()) return false;
+    const auto path = gpu_->reportedPath_.load(std::memory_order_acquire);
+    return path == GpuNam::Path::Transition || path == GpuNam::Path::Protected;
+  }
   std::string_view a2AdmissionId() const noexcept {
 #if T3K_HAS_A2_PROVIDER_API
     return a2_.admissionId();

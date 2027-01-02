@@ -197,6 +197,7 @@ public:
   struct CatalogReplaceTarget {
     std::size_t index;
     std::weak_ptr<const void> identity;
+    uint64_t restoreGeneration = 0;
   };
   std::optional<CatalogReplaceTarget> catalogReplaceTarget(std::size_t index) const;
   void loadCatalogAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
@@ -250,6 +251,9 @@ public:
     // Indexed by rig block, like the renderer's per-stage shadow report.
     std::array<a2::EarlyCallback, maxBlocks> a2EarlyCallbacks{};
     bool mixedDeliveryHistory = false;
+    // A stopped A2 can still play an already queued GPU result while the
+    // CPU reserve warms. These describe the current path, not lifetime counts.
+    bool a2QueuedGpuTail = false, a2CpuReserve = false;
     std::size_t workerShadowStages = 0;
     uint64_t gpuBlocks = 0, fallbackBlocks = 0, completedBlocks = 0;
     // SDK missed_blocks counts callbacks played without their GPU result,
@@ -265,6 +269,10 @@ public:
     // Require both GPU selection and a GPU delivery on the same stage.
     bool gpuActive() const noexcept { return activeGpuStages != 0; }
     bool hasEarlyCallback() const noexcept { return a2Refusal == "early_callback"; }
+    void noteA2Path(const NamStage& stage) noexcept {
+      a2QueuedGpuTail |= stage.a2QueuedGpuTail();
+      a2CpuReserve |= stage.a2CpuReserve();
+    }
 
     // Each stage supplies a static-lifetime refusal. A failed preparation
     // explains more than a CPU-only sibling, regardless of model order.
@@ -1193,6 +1201,8 @@ private:
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
   void (*testBeforeParkPublish_)(void*) = nullptr;
   void* testParkContext_ = nullptr;
+  void (*testAfterRigPublish_)(Processor*, void*) = nullptr;
+  void* testRigPublishContext_ = nullptr;
   std::atomic<std::uint64_t> testA2CallbackClock_{0}, testA2CallbackStep_{0};
 #endif
   std::atomic<int> tailSamples_{0};
