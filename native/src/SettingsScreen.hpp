@@ -160,7 +160,7 @@ private:
 #if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
   static constexpr float versionTop = 1240, contentHeight = 1280;
 #else
-  static constexpr float versionTop = 785, contentHeight = 825;
+  static constexpr float versionTop = 764, contentHeight = 800;
 #endif
 
   class Content final : public vellum::view::View {
@@ -232,9 +232,9 @@ private:
     canvas.set_font("Arial", 14);
     canvas.fill_text("Show the LITE/FULL switch on A2 NAM blocks.", left, blockSizeTop + 45);
     canvas.fill_text("Show the normalization control on each NAM block.", left, normalizationTop + 45);
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
     canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
     canvas.set_font_full("Arial", 16, 600, 0, 0);
-#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
     canvas.fill_text("Experimental GPU", left, gpuHeadingTop);
     canvas.fill_text("A1 delay", left, 826);
     canvas.fill_text("A2 Lite / Full delay", left, 985);

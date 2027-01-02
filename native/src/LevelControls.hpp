@@ -534,11 +534,7 @@ public:
         requestBlockInfo();
     }
     if (afterRestore_ && !catalogAuth_.refreshing()) std::exchange(afterRestore_, {})();
-    if (pendingCatalogTone_ && (catalogAuth_.signedIn() || !catalogAuth_.refreshing())) {
-      const auto tone = std::exchange(pendingCatalogTone_, {});
-      if (pendingCatalogToneGeneration_ == processor_.restoreGeneration())
-        downloadCatalogModel(*tone, pendingCatalogToneGeneration_);
-    }
+    resumePendingCatalogTone();
     if (finishCatalogDownload()) return;
     if (!catalogResult_ || !catalogJob_.is_finished()) return;
     applyCatalogResult(std::exchange(catalogResult_, {}));
@@ -579,8 +575,12 @@ private:
         status_->set_text(replaced ? "Catalog asset replaced" :
                           download->append ? "Catalog asset appended" : "Catalog asset loaded");
       } catch (const std::exception& error) {
-        catalogStatus_->set_visible(true);
-        catalogStatus_->set_text(error.what());
+        if (staleCatalogReplacement()) {
+          showStaleCatalogRequest();
+        } else {
+          catalogStatus_->set_visible(true);
+          catalogStatus_->set_text(error.what());
+        }
       }
       return true;
     }
@@ -1190,8 +1190,37 @@ private:
     for (auto* card : catalogCards_) card->setPicking(id);
   }
 
+  void resumePendingCatalogTone() {
+    if (!pendingCatalogTone_ || (!catalogAuth_.signedIn() && catalogAuth_.refreshing())) return;
+    const auto tone = std::exchange(pendingCatalogTone_, {});
+    downloadCatalogModel(*tone, pendingCatalogToneGeneration_);
+  }
+
+  bool staleCatalogReplacement() const {
+    if (!catalogReplace_) return false;
+    const auto identity = catalogReplace_->identity.lock();
+    const auto current = processor_.catalogReplaceTarget(catalogReplace_->index);
+    return !identity || !current || current->identity.lock() != identity ||
+        current->restoreGeneration != catalogReplace_->restoreGeneration;
+  }
+
+  void showStaleCatalogRequest() {
+    if (staleCatalogReplacement()) {
+      closeCatalog();
+      constexpr auto message = "The session changed. Reopen the catalog to replace a block.";
+      status_->set_text(message);
+      showMainNotice(message);
+      return;
+    }
+    catalogStatus_->set_visible(true);
+    catalogStatus_->set_text("The session changed. Select the catalog item again.");
+  }
+
   void downloadCatalogModel(const CatalogTone& tone, uint64_t requestGeneration) {
-    if (requestGeneration != processor_.restoreGeneration()) return;
+    if (staleCatalogReplacement() || requestGeneration != processor_.restoreGeneration()) {
+      showStaleCatalogRequest();
+      return;
+    }
     if (catalogDownload_) return;
     refreshCatalogAuth(CatalogActivity::catalogAction);
     if (!catalogAuth_.signedIn()) {
@@ -1684,7 +1713,9 @@ private:
     gpu_->set_enabled(selectable);
     // Availability can come from an A1 sibling even when A2 was refused.
     std::string_view action = "GPU audio unavailable";
-    if (status.available) {
+    if (previewGpuStatusText && status.pendingGpuSwitch) {
+      action = "GPU switch applies at next host prepare";
+    } else if (status.available) {
       if (previewGpuStatusText && !status.requested && status.previewA2Measured &&
           status.a2Refusal.empty() && !status.gpuStages &&
           status.gpuEligibleStages == status.a2LiteStages + status.a2FullStages)

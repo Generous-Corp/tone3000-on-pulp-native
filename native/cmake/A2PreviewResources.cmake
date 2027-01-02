@@ -10,6 +10,9 @@ function(t3k_add_a2_preview_resources target)
        T3K_A2_PREVIEW_PROVIDER_BUILD STREQUAL "")
         message(FATAL_ERROR "Preview A2 records require manifest, SHA-256 and provider build")
     endif()
+    if(NOT T3K_A2_PROVIDER_API_AVAILABLE)
+        message(FATAL_ERROR "Preview A2 records require the calibrated A2 GPU provider API")
+    endif()
     if(NOT T3K_A2_CALIBRATION_MANIFEST STREQUAL "" OR
        NOT T3K_A2_CALIBRATION_MANIFEST_SHA256 STREQUAL "" OR
        NOT T3K_A2_CALIBRATION_PROVIDER_BUILD STREQUAL "" OR

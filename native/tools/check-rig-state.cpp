@@ -2836,7 +2836,8 @@ void checkPreviewGpuDelay(const char* a1Model, std::string_view wetMutant = {}) 
               rig.gpuStatus().pendingGpuSwitch && !rig.latency_samples(),
           "Reloading a pending GPU preference replaced its playing CPU stage");
   rig.setGpuRequested(true);
-  require(rig.gpuStatus().pendingGpuSwitch && !rig.gpuStatus().gpuStages && !rig.latency_samples() &&
+  require(rig.gpuStatus().pendingGpuSwitch && rig.gpuStatus().available &&
+              !rig.gpuStatus().gpuStages && !rig.latency_samples() &&
               describeGpuStatus(rig.gpuStatus()).find("pending") != std::string::npos &&
               describeGpuStatus(rig.gpuStatus(), t3k::GpuStatusDetail::Summary) ==
                   "CPU audio · pending",

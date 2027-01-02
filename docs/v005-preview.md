@@ -17,6 +17,10 @@ the playing DSP history. A rejected host or preset restore leaves both the
 playing stage and pending choices unchanged. The compact status line shows the
 running engine and a pending marker.
 
+Catalog downloads and selections waiting for sign-in are cancelled when the
+session changes through a host or preset restore, undo, redo, or some routing changes.
+Select the catalog item again after such a change.
+
 After a late GPU block, TONE3000 switches to the CPU. For a short moment while
 the CPU path warms up, already-finished GPU audio may still play; the status
 shows **GPU + CPU fallback** until the reserve takes over, then **CPU fallback**.

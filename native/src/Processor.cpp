@@ -848,7 +848,8 @@ Processor::GpuStatus Processor::gpuStatus() const {
       status.problem = "GPU audio could not start";
   }
   status.available = status.available && !rig_->route && rigPrepared_ && supportsGpuHostRate(rigRate_) &&
-      forced == GpuAudioUnavailableReason::None && (!status.requested || status.gpuStages > 0);
+      forced == GpuAudioUnavailableReason::None &&
+      (!status.requested || status.pendingGpuSwitch || status.gpuStages > 0);
   status.dropoutBlocks = gpuProtection_.dropouts.load(std::memory_order_relaxed);
   status.protectedCpuBlocks = gpuProtection_.protectedCpuBlocks.load(std::memory_order_relaxed);
   if (status.dropoutBlocks) {
@@ -1164,7 +1165,7 @@ void Processor::installBlock(BlockAsset asset, bool append,
   std::lock_guard lock(rigMutex_);
   if (expectedRestoreGeneration &&
       *expectedRestoreGeneration != rig_->restoreGeneration + controlRestoreGeneration_)
-    throw std::runtime_error("The catalog request predates the restored session");
+    throw std::runtime_error("The session changed. Select the catalog item again.");
   if (replace) {
     const auto target = replace->identity.lock();
     if (!target || replace->restoreGeneration != rig_->restoreGeneration + controlRestoreGeneration_ ||

@@ -181,6 +181,23 @@ struct MainScreenTestAccess {
     gpu.set_hovered(false);
   }
 
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  static void verifyPendingGpuAction(MainScreen& screen, Processor& processor) {
+    auto& gpu = *screen.gpu_;
+    if (!processor.gpuStatus().available || processor.gpuStatus().requested || !gpu.is_enabled())
+      throw std::runtime_error("pending action fixture needs a prepared, eligible CPU rig");
+    gpu.on_mouse_down({8, 8});
+    gpu.on_mouse_up({8, 8});
+    gpu.set_hovered(true);
+    const auto status = processor.gpuStatus();
+    if (!status.pendingGpuSwitch || !status.requested || !status.available || status.gpuStages ||
+        gpu.label() != "GPU switch applies at next host prepare" ||
+        gpu.access_label() != gpu.label() || screen.faceplateHint_ != gpu.label())
+      throw std::runtime_error("pending GPU request did not retain availability and accessible action");
+    processor.setGpuRequested(false);
+  }
+#endif
+
   static const std::string& hint(const MainScreen& screen) { return screen.faceplateHint_; }
   static vellum::view::TextButton& spreadAdvert(MainScreen& screen) { return *screen.spreadAdvert_; }
   static vellum::view::TextButton* accountRow(MainScreen& screen) { return screen.accountRow_; }
@@ -229,15 +246,23 @@ struct LevelControlsTestAccess {
       const auto state = processor.serialize_plugin_state();
       if (processor.restoreGeneration() == generation || !editor.finishCatalogDownload() ||
           processor.serialize_plugin_state() != state ||
-          editor.catalogStatus_->text() != "The catalog request predates the restored session")
+          editor.catalogStatus_->text() != "The session changed. Select the catalog item again.")
         throw std::runtime_error("A pre-restore browse completion installed over the restored model");
       CatalogTone queued;
       queued.title = "Old queued browse card";
       queued.id = 43;
       queued.format = "nam";
       editor.downloadCatalogModel(queued, generation);
-      if (editor.pendingCatalogTone_ || editor.catalogDownload_)
-        throw std::runtime_error("A pre-restore browse card started another download");
+      if (editor.pendingCatalogTone_ || editor.catalogDownload_ ||
+          editor.catalogStatus_->text() != "The session changed. Select the catalog item again.")
+        throw std::runtime_error("A pre-restore browse card started another download or lost its notice");
+      editor.catalogStatus_->set_text("");
+      editor.pendingCatalogTone_ = queued;
+      editor.pendingCatalogToneGeneration_ = generation;
+      editor.resumePendingCatalogTone();
+      if (editor.pendingCatalogTone_ ||
+          editor.catalogStatus_->text() != "The session changed. Select the catalog item again.")
+        throw std::runtime_error("A stale sign-in request was dropped without a notice");
 
       bool resumed = false;
       const auto deferredGeneration = processor.restoreGeneration();
@@ -293,6 +318,59 @@ struct LevelControlsTestAccess {
           processor.catalogSelection(0)->target.identity.lock() == fresh.target.identity.lock())
         throw std::runtime_error("A fresh catalog step after restore was refused");
       editor.completeCatalogStepForTest_ = {};
+    }
+    // A restore can invalidate a replacement target while its catalog stays open.
+    // Both an in-flight download and a fresh click must close that stale view.
+    for (const int scenario : {0, 1, 2}) {
+      editor.catalogPurpose_ = LevelControls::CatalogPurpose::replace;
+      editor.catalogFromMain_ = true;
+      editor.catalog_->set_visible(true);
+      editor.catalogReplace_ = processor.catalogReplaceTarget(0);
+      const auto generation = processor.restoreGeneration();
+      if (!editor.catalogReplace_) throw std::runtime_error("Could not capture replacement target");
+      if (scenario == 2) {
+        processor.loadCatalogAsset(bytes, true, false, editor.catalogReplace_);
+        if (processor.restoreGeneration() != generation)
+          throw std::runtime_error("Replacement identity fixture changed generation");
+      } else if (!processor.deserialize_plugin_state(processor.serialize_plugin_state())) {
+        throw std::runtime_error("Could not set up stale replacement target");
+      }
+      CatalogTone tone;
+      tone.id = 45;
+      tone.format = "nam";
+      if (scenario == 0) {
+        auto pending = std::make_shared<LevelControls::CatalogDownload>();
+        pending->tone = tone;
+        pending->asset.bytes = bytes;
+        pending->restoreGeneration = generation;
+        editor.catalogDownload_ = std::move(pending);
+        editor.catalogJob_ = catalogJobs().submit({}, [](auto&) {});
+        editor.catalogJob_.wait();
+        if (!editor.finishCatalogDownload()) throw std::runtime_error("Replacement did not finish");
+      } else {
+        editor.downloadCatalogModel(tone, processor.restoreGeneration());
+      }
+      if (editor.catalogReplace_ || editor.catalog_->visible() || editor.pendingCatalogTone_ ||
+          editor.catalogDownload_ ||
+          editor.status_->text() != "The session changed. Reopen the catalog to replace a block.")
+        throw std::runtime_error("Stale replacement view remained open or lost its reopen notice");
+    }
+    editor.catalogPurpose_ = LevelControls::CatalogPurpose::browse;
+    auto settings = processor.blockSettings(0).value();
+    settings.output = settings.output < 0.5f ? 0.75f : 0.25f;
+    if (!processor.setBlockSettings(0, settings)) throw std::runtime_error("Could not create history fixture");
+    for (const bool redo : {false, true}) {
+      const auto generation = processor.restoreGeneration();
+      if (!(redo ? processor.redoChain() : processor.undoChain()))
+        throw std::runtime_error("Could not navigate catalog history fixture");
+      CatalogTone stale;
+      stale.id = 44;
+      stale.format = "nam";
+      editor.catalogStatus_->set_text("");
+      editor.downloadCatalogModel(stale, generation);
+      if (processor.restoreGeneration() == generation || editor.catalogDownload_ ||
+          editor.catalogStatus_->text() != "The session changed. Select the catalog item again.")
+        throw std::runtime_error("History change did not explain the stale catalog request");
     }
   }
 
@@ -439,6 +517,14 @@ struct LevelControlsTestAccess {
     });
     editor.updateMainGpuStatus(editor.processor_.gpuStatus());
   }
+
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  static void checkPendingGpuAction(LevelControls& editor, Processor& processor) {
+    editor.updateMainGpuStatus(processor.gpuStatus());
+    MainScreenTestAccess::verifyPendingGpuAction(*editor.main_, processor);
+    editor.updateMainGpuStatus(processor.gpuStatus());
+  }
+#endif
 
   static MainScreen& mainScreen(LevelControls& editor) { return *editor.main_; }
   static void failModelSwitch(LevelControls& editor) {
@@ -713,7 +799,7 @@ int checkSettings(const std::string& path) {
 #if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
       1252;
 #else
-      797;
+      776;
 #endif
   auto* version = settings.hit_test({320, versionY - gpuOffset});
   if (!version || version == &settings) return 1;
@@ -1206,7 +1292,7 @@ int checkEditorSpread() try {
   return 1;
 }
 
-enum class TierCheck { restore, accessibility, gpuLite, gpuFull };
+enum class TierCheck { restore, accessibility, gpuLite, gpuFull, pendingGpu };
 
 int checkEditorTierActions(TierCheck mode) try {
   using namespace t3k::fixtures;
@@ -1264,7 +1350,8 @@ int checkEditorTierActions(TierCheck mode) try {
     if (!host.load_state(state) || processor.restoreGeneration() != generation + 1)
       throw std::runtime_error(std::string(name) + " restore failed or generation did not advance");
   };
-  const bool afterGpu = mode == TierCheck::gpuLite || mode == TierCheck::gpuFull;
+  const bool afterGpu = mode == TierCheck::gpuLite || mode == TierCheck::gpuFull ||
+                        mode == TierCheck::pendingGpu;
   const bool startsFull = mode == TierCheck::gpuLite;
   if (mode == TierCheck::restore) {
     restore("generic", genericState);
@@ -1290,6 +1377,15 @@ int checkEditorTierActions(TierCheck mode) try {
   editor.set_bounds({0, 0, 1024, 614});
   editor.editor_opened();
   if (mode == TierCheck::restore) t3k::LevelControlsTestAccess::checkCpuFooter(editor);
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  if (afterGpu) t3k::LevelControlsTestAccess::checkPendingGpuAction(editor, processor);
+  if (mode == TierCheck::pendingGpu) {
+    editor.editor_closing();
+    host.release();
+    std::cout << "Pending GPU availability and accessible action passed.\n";
+    return 0;
+  }
+#endif
   const auto button = [&](float x, float y, const char* label) {
     editor.layout_children_if_needed();
     auto* hit = editor.hit_test({x, y});
@@ -2031,6 +2127,10 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-catalog-generation")
     return checkEditorCatalogGeneration();
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-spread") return checkEditorSpread();
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  if (argc == 2 && std::string_view(argv[1]) == "--check-editor-pending-gpu")
+    return checkEditorTierActions(TierCheck::pendingGpu);
+#endif
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-restore-tier-actions")
     return checkEditorTierActions(TierCheck::restore);
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-tier-accessibility")
