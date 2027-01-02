@@ -197,6 +197,9 @@ struct NamStageTestAccess {
   static std::uint64_t shadowInputDrops(const NamStage& stage) noexcept { return stage.gpu_->shadow_status().shadow_input_dropped; }
   static unsigned warmBlocks(const NamStage& stage) noexcept { return static_cast<unsigned>(stage.gpu_->warmBlocks_); }
   static bool reserveSelected(const NamStage& stage) noexcept { return stage.gpu_->usingReserve(); }
+  static bool warmingBeforeRender(const NamStage& stage) noexcept {
+    return stage.gpu_ && stage.gpu_->path_ == GpuNam::Path::Warming;
+  }
   static bool reserveOnly(const NamStage& stage) noexcept {
     return stage.gpu_ && stage.gpu_->reserveOnly_ && !stage.gpu_->state_->dsp;
   }
@@ -3787,6 +3790,8 @@ void checkA2PreviewWetMatched(std::string_view wetMutant = {}) {
     const bool validWindow = safer.startupPadding() == 0;
     if (validWindow && firstFullWindow == 640) firstFullWindow = block;
     const bool reservePlayed = t3k::NamStageTestAccess::reserveSelected(safer);
+    const bool warmingRendered = validWindow && !reservePlayed &&
+        t3k::NamStageTestAccess::warmingBeforeRender(safer);
     if (reservePlayed && !mutatedReserve && wetMutant == "reset-reserve-history")
       t3k::NamStageTestAccess::resetReserveHistory(safer);
     const auto gpuBeforeSaferRender = safer.gpuDelivery().gpu_blocks;
@@ -3812,7 +3817,7 @@ void checkA2PreviewWetMatched(std::string_view wetMutant = {}) {
       lagAt = (lagAt + 1) % lag.size();
       if (!validWindow) continue;
       float observed = admitted[i];
-      if (block >= 400 && !reservePlayed && !mutatedWarming &&
+      if (warmingRendered && !mutatedWarming &&
           wetMutant == "silent-first-warming") observed = 0;
       if (reservePlayed && !mutatedReserve && wetMutant == "silent-first-reserve") observed = 0;
       const double aligned = static_cast<double>(observed) - delayed;
@@ -3823,10 +3828,17 @@ void checkA2PreviewWetMatched(std::string_view wetMutant = {}) {
       windowEnergy += static_cast<double>(observed) * observed;
       windowPeakError = std::max(windowPeakError, std::abs(aligned));
     }
+    if (warmingRendered && !mutatedWarming && wetMutant == "silent-first-warming") {
+      require(warmingRendered && !reservePlayed,
+              "Warming mutant did not target rendered warming audio");
+      std::cout << "Injected silence into rendered warming block " << block << '\n';
+    }
+    if (reservePlayed && !mutatedReserve && wetMutant == "silent-first-reserve")
+      std::cout << "Injected silence into rendered reserve block " << block << '\n';
     if (validWindow)
       require(windowEnergy > 1e-8 && windowPeakError < 1e-4,
               "A2 Full post-priming wet window was silent or lost its delay history");
-    if (block >= 400 && !reservePlayed) mutatedWarming = true;
+    if (warmingRendered) mutatedWarming = true;
     if (reservePlayed) mutatedReserve = true;
     if (block >= 400) {
       const auto delivery = safer.a2CallbackDelivery();
@@ -3886,6 +3898,8 @@ void checkA2PreviewWetMatched(std::string_view wetMutant = {}) {
   }
   const auto delivered = safer.gpuDelivery();
   require(firstFullWindow == 6, "A2 Full wet check skipped the first delayed reference window");
+  require(wetMutant != "silent-first-warming" || mutatedWarming,
+          "Warming mutant never reached a rendered warming block");
   std::cout << "M3 Full wet diagnostic: GPU " << delivered.gpu_blocks
             << " (at stop " << gpuAtForcedGap << ", queued tail "
             << (delivered.gpu_blocks >= gpuAtForcedGap
@@ -3923,7 +3937,8 @@ void checkA2PreviewWetMatched(std::string_view wetMutant = {}) {
   std::array<float, 512> liteLag{};
   std::size_t liteAt = 0;
   unsigned liteWetWindows = 0, handoffExtra = 0;
-  bool mutatedFallback = false;
+  bool mutatedFallback = false, fallbackStagedForRender = false;
+  int stagedFallbackBlock = -1;
   std::uint64_t litePriorStamp = 0;
   unsigned firstLiteWindow = 464;
   decltype(liteLower.a2CallbackDelivery()) liteTerminal{};
@@ -3957,10 +3972,14 @@ void checkA2PreviewWetMatched(std::string_view wetMutant = {}) {
     const auto* dry = liteCpu.process(128, liteCpuProtection, 128);
     const bool validWindow = liteLower.startupPadding() == 0;
     if (validWindow && firstLiteWindow == 464) firstLiteWindow = block;
+    const bool renderStagedFallback = validWindow && fallbackStagedForRender &&
+        !t3k::NamStageTestAccess::reserveSelected(liteLower);
+    const int renderedFromBlock = stagedFallbackBlock;
     const auto fallbackBefore = liteLower.gpuDelivery().cpu_fallback_blocks;
     const auto* wet = liteLower.process(128, liteProtection, 128);
-    const bool firstFallback = validWindow && !mutatedFallback &&
-        liteLower.gpuDelivery().cpu_fallback_blocks > fallbackBefore;
+    fallbackStagedForRender = liteLower.gpuDelivery().cpu_fallback_blocks > fallbackBefore;
+    if (fallbackStagedForRender) stagedFallbackBlock = static_cast<int>(block);
+    const bool firstFallback = renderStagedFallback && !mutatedFallback;
     double energy = 0, peakError = 0;
     for (unsigned i = 0; i < 128; ++i) {
       const float delayed = liteLag[liteAt];
@@ -3970,6 +3989,12 @@ void checkA2PreviewWetMatched(std::string_view wetMutant = {}) {
       const double value = firstFallback && wetMutant == "silent-first-fallback" ? 0.0 : wet[i];
       energy += value * value;
       peakError = std::max(peakError, std::abs(value - delayed));
+    }
+    if (firstFallback && wetMutant == "silent-first-fallback") {
+      require(renderedFromBlock == static_cast<int>(block) - 1 && renderStagedFallback,
+              "Lite fallback mutant did not target rendered staged audio");
+      std::cout << "Injected silence into rendered Lite fallback block " << block
+                << " (selected at " << renderedFromBlock << ")\n";
     }
     if (validWindow) {
       require(energy > 1e-8 && peakError < 1e-4,

@@ -199,6 +199,12 @@ public:
     std::weak_ptr<const void> identity;
     uint64_t restoreGeneration = 0;
   };
+  struct CatalogSelection {
+    CatalogReplaceTarget target;
+    BlockNames names;
+    bool isModel = false;
+  };
+  std::optional<CatalogSelection> catalogSelection(std::size_t index) const;
   std::optional<CatalogReplaceTarget> catalogReplaceTarget(std::size_t index) const;
   void loadCatalogAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
                         std::optional<CatalogReplaceTarget> replace = {}, BlockNames names = {},

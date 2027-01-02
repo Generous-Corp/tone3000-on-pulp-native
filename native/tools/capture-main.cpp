@@ -253,6 +253,46 @@ struct LevelControlsTestAccess {
       std::exchange(editor.afterRestore_, {})();
       if (resumed || processor.serialize_plugin_state() != after)
         throw std::runtime_error("A deferred model step reacquired a target after restore");
+
+      // The host can restore after the deferred check has passed. Complete
+      // the actual step path with an in-memory asset instead of a network job.
+      editor.detailOpen_ = true;
+      editor.main_->set_visible(true);
+      bool completed = false, raced = false, stepped = false;
+      editor.completeCatalogStepForTest_ = [&] {
+        auto result = std::exchange(editor.modelStep_, {});
+        if (!result) throw std::runtime_error("Deferred step did not carry a target");
+        completed = true;
+        result->asset.bytes = bytes;
+        result->names.model = "Fresh step capture";
+        result->names.modelId = preset ? 202 : 201;
+        editor.applyCatalogModelStep(std::move(result));
+      };
+      const auto original = processor.catalogSelection(0).value();
+      editor.deferredAfterGenerationCheckForTest_ = [&] { restore(preset); raced = true; };
+      editor.deferCatalogModelAction([&] {
+        stepped = true;
+        editor.stepCatalogModel(1, original);
+      }, original.target.restoreGeneration);
+      const auto beforeRace = processor.serialize_plugin_state();
+      std::exchange(editor.afterRestore_, {})();
+      std::cout << "Deferred race " << preset << ": raced=" << raced << " stepped=" << stepped
+                << " completed=" << completed << " generation=" << processor.restoreGeneration()
+                << "/" << original.target.restoreGeneration
+                << " stateSame=" << (processor.serialize_plugin_state() == beforeRace) << '\n';
+      if (!raced || !stepped || !completed ||
+          processor.restoreGeneration() == original.target.restoreGeneration ||
+          processor.serialize_plugin_state() != beforeRace)
+        throw std::runtime_error("A restore after the deferred check installed a fresh-generation target");
+
+      // A new click after that restore has a new generation and may install.
+      const auto fresh = processor.catalogSelection(0).value();
+      completed = false;
+      editor.stepCatalogModel(1);
+      if (!completed || processor.blockNames(0).modelId != (preset ? 202 : 201) ||
+          processor.catalogSelection(0)->target.identity.lock() == fresh.target.identity.lock())
+        throw std::runtime_error("A fresh catalog step after restore was refused");
+      editor.completeCatalogStepForTest_ = {};
     }
   }
 
@@ -1490,7 +1530,8 @@ int checkEditorCatalogGeneration() try {
   pulp::format::HeadlessHost host(factory);
   auto& processor = static_cast<t3k::Processor&>(*host.processor());
   const auto bytes = t3k::fixtures::a2SignalBytes();
-  processor.loadCatalogAsset(bytes, true, false, {}, {.tone = "Restored tone", .toneId = 42});
+  processor.loadCatalogAsset(bytes, true, false, {},
+                             {.tone = "Restored tone", .toneId = 42, .modelId = 1});
   pulp::format::StateStoreParamPort port(processor.state());
   pulp::vellum::ParamPortModel params(port);
   CaptureEditorContext context(port);

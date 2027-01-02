@@ -1323,11 +1323,11 @@ private:
     }
   }
 
-  CatalogTone selectedTone(const Processor::BlockNames& names) const {
+  CatalogTone selectedTone(const Processor::BlockNames& names, bool isModel) const {
     return {.title = names.tone,
             .url = names.toneId == shareToneId_ ? shareToneUrl_ : std::string{},
             .id = names.toneId,
-            .format = processor_.blockIsModel(selected_) ? "nam" : "ir",
+            .format = isModel ? "nam" : "ir",
             .gear = names.gear, .artwork = names.artwork, .modelCount = names.modelCount};
   }
 
@@ -1337,12 +1337,19 @@ private:
     afterRestore_ = [this, action = std::move(action), block = selected_,
                      tone = processor_.blockNames(selected_).toneId, requestGeneration] {
       if (processor_.restoreGeneration() == requestGeneration && main_->visible() &&
-          selected_ == block && processor_.blockNames(selected_).toneId == tone) action();
+          selected_ == block && processor_.blockNames(selected_).toneId == tone) {
+#if defined(T3K_TEST_CATALOG_GENERATION) && T3K_TEST_CATALOG_GENERATION
+        if (deferredAfterGenerationCheckForTest_) std::exchange(deferredAfterGenerationCheckForTest_, {})();
+#endif
+        action();
+      }
     };
   }
 
-  bool canChangeCatalogModel(std::function<void()> action) {
-    const auto requestGeneration = processor_.restoreGeneration();
+  bool canChangeCatalogModel(std::function<void()> action, uint64_t requestGeneration) {
+#if defined(T3K_TEST_CATALOG_GENERATION) && T3K_TEST_CATALOG_GENERATION
+    if (completeCatalogStepForTest_) return true;
+#endif
     refreshCatalogAuth(CatalogActivity::catalogAction);
     if (catalogAuth_.signedIn()) return true;
     if (catalogAuth_.refreshing()) {
@@ -1356,21 +1363,24 @@ private:
   struct PendingModelPicker {
     Processor::CatalogReplaceTarget target;
     Processor::BlockNames names;
+    bool isModel = false;
     CatalogResult result;
   };
 
-  void chooseCatalogModel() {
+  void chooseCatalogModel(std::optional<Processor::CatalogSelection> request = {}) {
     if (modelStep_) return;
-    const auto names = processor_.blockNames(selected_);
-    const auto target = processor_.catalogReplaceTarget(selected_);
-    if (!target || names.toneId <= 0 ||
-        !canChangeCatalogModel([this] { chooseCatalogModel(); })) return;
+    const auto selection = request ? std::move(request) : processor_.catalogSelection(selected_);
+    if (!selection || selected_ != selection->target.index || selection->names.toneId <= 0 ||
+        !canChangeCatalogModel([this, selection] { chooseCatalogModel(selection); },
+                               selection->target.restoreGeneration)) return;
     modelPickerJob_.cancel();
-    auto pending = std::make_shared<PendingModelPicker>(PendingModelPicker{*target, names, {}});
+    auto pending = std::make_shared<PendingModelPicker>(
+        PendingModelPicker{selection->target, selection->names, selection->isModel, {}});
     modelPickerRequest_ = pending;
     main_->openModelPicker([this, pending](int id) { pickCatalogModel(*pending, id); });
     modelPickerJob_ = catalogJobs().submit({.name = "TONE3000 list block captures"},
-        [pending, tone = selectedTone(names), session = catalogAuth_.session()](auto& job) {
+        [pending, tone = selectedTone(selection->names, selection->isModel),
+         session = catalogAuth_.session()](auto& job) {
       try {
         pending->result = collectCatalogModelPages([&](int page) {
           if (job.is_cancelled()) return CatalogResult{.error = "Could not load models"};
@@ -1417,11 +1427,12 @@ private:
 
   void pickCatalogModel(const PendingModelPicker& picker, int id) {
     if (modelStep_ || id == picker.names.modelId || selected_ != picker.target.index ||
-        !canChangeCatalogModel([this, picker, id] { pickCatalogModel(picker, id); })) return;
+        !canChangeCatalogModel([this, picker, id] { pickCatalogModel(picker, id); },
+                               picker.target.restoreGeneration)) return;
     const auto option = std::ranges::find(picker.result.tones, id, &CatalogTone::id);
     if (option == picker.result.tones.end()) return;
     auto result = std::make_shared<PendingModelStep>(
-        PendingModelStep{picker.target, picker.names, {}, processor_.blockIsModel(selected_)});
+        PendingModelStep{picker.target, picker.names, {}, picker.isModel});
     result->names.model = option->title;
     result->names.modelId = option->id;
     result->names.modelPosition = option->modelPosition;
@@ -1443,15 +1454,22 @@ private:
     showMainNotice("Downloading model…");
   }
 
-  void stepCatalogModel(int direction) {
+  void stepCatalogModel(int direction, std::optional<Processor::CatalogSelection> request = {}) {
     if (modelStep_) return;
-    const auto names = processor_.blockNames(selected_);
-    const auto target = processor_.catalogReplaceTarget(selected_);
-    if (!target || names.toneId <= 0 || names.modelId <= 0 ||
-        !canChangeCatalogModel([this, direction] { stepCatalogModel(direction); })) return;
-    auto tone = selectedTone(names);
+    const auto selection = request ? std::move(request) : processor_.catalogSelection(selected_);
+    if (!selection || selected_ != selection->target.index ||
+        selection->names.toneId <= 0 || selection->names.modelId <= 0 ||
+        !canChangeCatalogModel([this, direction, selection] { stepCatalogModel(direction, selection); },
+                               selection->target.restoreGeneration)) return;
+    auto tone = selectedTone(selection->names, selection->isModel);
     modelStep_ = std::make_shared<PendingModelStep>(
-        PendingModelStep{*target, names, {}, tone.format == "nam"});
+        PendingModelStep{selection->target, selection->names, {}, selection->isModel});
+#if defined(T3K_TEST_CATALOG_GENERATION) && T3K_TEST_CATALOG_GENERATION
+    if (completeCatalogStepForTest_) {
+      completeCatalogStepForTest_();
+      return;
+    }
+#endif
     modelStepJob_ = catalogJobs().submit({.name = "TONE3000 switch model"},
         [result = modelStep_, tone = std::move(tone), direction,
          session = catalogAuth_.session()](auto& job) {
@@ -2071,6 +2089,10 @@ private:
   std::shared_ptr<PendingModelPicker> modelPickerRequest_;
   pulp::runtime::BackgroundJobHandle modelPickerJob_;
   std::shared_ptr<PendingModelStep> modelStep_;
+#if defined(T3K_TEST_CATALOG_GENERATION) && T3K_TEST_CATALOG_GENERATION
+  std::function<void()> deferredAfterGenerationCheckForTest_;
+  std::function<void()> completeCatalogStepForTest_;
+#endif
   pulp::runtime::BackgroundJobHandle modelStepJob_;
   std::shared_ptr<CatalogToneInfo> pendingBlockInfo_;
   pulp::runtime::BackgroundJobHandle blockInfoJob_;

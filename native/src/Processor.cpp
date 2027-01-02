@@ -1142,12 +1142,19 @@ ChainRouting Processor::chainRouting() const {
   return {rig_->route != 0, (rig_->route & mergeRoute) != 0};
 }
 
-std::optional<Processor::CatalogReplaceTarget> Processor::catalogReplaceTarget(std::size_t index) const {
+std::optional<Processor::CatalogSelection> Processor::catalogSelection(std::size_t index) const {
   std::lock_guard lock(rigMutex_);
   if (index >= rig_->blocks.size()) return {};
-  return CatalogReplaceTarget{index, std::visit([](const auto& asset) -> std::weak_ptr<const void> {
+  const auto& block = rig_->blocks[index];
+  return CatalogSelection{{index, std::visit([](const auto& asset) -> std::weak_ptr<const void> {
     return asset->identity;
-  }, rig_->blocks[index].asset), rig_->restoreGeneration + controlRestoreGeneration_};
+  }, block.asset), rig_->restoreGeneration + controlRestoreGeneration_},
+      block.names, std::holds_alternative<ModelAsset>(block.asset)};
+}
+
+std::optional<Processor::CatalogReplaceTarget> Processor::catalogReplaceTarget(std::size_t index) const {
+  const auto selection = catalogSelection(index);
+  return selection ? std::optional<CatalogReplaceTarget>(selection->target) : std::nullopt;
 }
 
 void Processor::installBlock(BlockAsset asset, bool append,
