@@ -23,7 +23,10 @@ Use a fresh preview build. Set `T3K_A2_PREVIEW_MANIFEST` (FILEPATH),
 `T3K_A2_PREVIEW_MANIFEST_SHA256` and `T3K_A2_PREVIEW_PROVIDER_BUILD` (STRING).
 Leave the five strict calibration and timing strings empty and the admission
 renderer off. Staging checks each cache entry and the governed executable hashes.
-Staging and installer validation both require one mapped
+For distribution, omit `T3K_PREVIEW_TEST_COMMIT` or leave exactly one empty
+`T3K_PREVIEW_TEST_COMMIT:STRING=` entry in the cache. Staging and installer
+validation reject the private `0.0.5 preview test` label in any executable
+even if the cache has been cleared. Both require one mapped
 `__DATA_CONST,__t3k_a2_preview` section per image. It contains the compact,
 sorted JSON identity with `schema`, `manifest_sha256`, `provider_build` and
 `sdk_version` followed by one NUL. The preview runtime emits this identity.

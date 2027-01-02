@@ -846,6 +846,32 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
         with self.fixture.successor_sdk_approval(), self.assertRaisesRegex(ValueError, "T3K_A2_TIMING_MANIFEST"):
             self.check()
 
+    def test_preview_distribution_cache_excludes_private_test_commit(self):
+        self.prepare_preview()
+        valid = self.cache.read_text()
+        key = "T3K_PREVIEW_TEST_COMMIT"
+        empty = f"{key}:STRING="
+        populated = empty + "deadbee"
+        for entry in ("", empty, f"{key}_OTHER:STRING=example", f"// {populated}"):
+            self.cache.write_text(valid + entry + "\n")
+            with self.subTest(entry=entry):
+                stage.preview_records.check_cache(self.args)
+                stage.verify_build_configuration(self.args)
+                with patch.object(stage, "governed_checksums", side_effect=StopIteration), \
+                        self.assertRaises(StopIteration):
+                    stage.stage(self.args)
+        with patch.object(stage, "governed_checksums", side_effect=AssertionError("reached checksums")):
+            for entry in (populated, empty + " ", f"{empty}\n{empty}", f"{empty}\n{populated}",
+                          f"{populated}\n{empty}", f"{key}=", f"{key}=deadbee", f'"{key}"=deadbee',
+                          f"{key}:UNINITIALIZED=", f"{key}:BOOL=OFF", f'  "{key}":STRING=deadbee'):
+                self.cache.write_text(valid + entry + "\n")
+                for validate in (stage.preview_records.check_cache, stage.verify_build_configuration,
+                                 stage.stage):
+                    with self.subTest(validator=validate.__name__, entry=entry), \
+                            self.assertRaisesRegex(ValueError, key):
+                        validate(self.args)
+        self.assertFalse(os.path.lexists(self.args.stage))
+
     def test_preview_cache_rejects_extra_release_settings(self):
         self.prepare_preview()
         valid = self.cache.read_text()
@@ -914,14 +940,22 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
             self.check()
         self.assertFalse(os.path.lexists(self.args.stage))
 
-    def test_preview_staging_refuses_calibration_alone_in_each_format(self):
+    def test_preview_staging_refuses_nonrelease_images_in_each_format(self):
         self.prepare_preview()
+        with self.cache.open("a") as output:
+            output.write("T3K_PREVIEW_TEST_COMMIT:STRING=\n")
         with self.fixture.successor_sdk_approval():
             for fmt, record in self.records.items():
                 binary = record.parents[1] / "MacOS" / gate.NAME
                 clean = binary.read_bytes()
                 report = next(record.parent.glob("*.control-shipping-report.json"))
+                # Keep the catalog, identity and governed digests valid with a private label in __cstring.
+                literals = clean[32 + 2 * (72 + 80):-len(fixtures.preview_payload(self.args))]
+                labeled = catalog_image(fmt, literals + b"0.0.5 preview test deadbee\0",
+                                        fixtures.preview_payload(self.args))
+                labeled = labeled.replace(b"__t3k_a2_timing\0", b"__t3k_a2_preview")
                 for invalid, message in (
+                        (labeled, "private preview test label"),
                         (clean + b"T3K-A2-STRICT-CALIBRATION-v1\0", "compiled A2 calibration"),
                         (clean.replace(self.args.preview_manifest_sha256.encode(), b"f" * 64), "linked A2 preview"),
                         (clean + b"__t3k_a2_timing", "timing approval")):
@@ -932,7 +966,7 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
                     with self.subTest(fmt=fmt, message=message), patch.object(self.args, "stage", dest):
                         with self.assertRaisesRegex(ValueError, message):
                             self.check()
-                        self.assertFalse(dest.exists())
+                        self.assertFalse(os.path.lexists(dest))
                 binary.write_bytes(clean)
                 write(report, dict(stage.read_record(report), artifact_size_bytes=len(clean)))
 

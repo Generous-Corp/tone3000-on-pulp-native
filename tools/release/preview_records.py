@@ -64,13 +64,18 @@ def check_cache(args, *, lines=None):
     if lines is None:
         lines = (args.build / "CMakeCache.txt").read_text().splitlines()
     entries = {}
+    test_commits = []
     for line in lines:
         key = line.partition("=")[0].partition(":")[0].strip().strip('"')
+        if key == "T3K_PREVIEW_TEST_COMMIT":
+            test_commits.append(line)
         if not key.startswith("T3K_A2_"):
             continue
         suffix = key.removeprefix("T3K_A2_")
         if suffix.partition("_")[0] in ("PREVIEW", "CALIBRATION", "TIMING", "ADMISSION"):
             entries.setdefault(suffix, []).append(line)
+    require(not test_commits or test_commits == ["T3K_PREVIEW_TEST_COMMIT:STRING="],
+            "invalid preview build setting: T3K_PREVIEW_TEST_COMMIT")
     require(entries.keys() <= expected.keys(), "unexpected A2 release setting")
     for suffix, setting in expected.items():
         key = "T3K_A2_" + suffix
@@ -84,6 +89,7 @@ def check_identity(source, manifest_sha256):
     expected = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\0"
     error = "missing or mismatched linked A2 preview identity"
     with mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        require(data.find(b"0.0.5 preview test") < 0, "private preview test label in executable")
         require(data.find(b"T3K-A2-STRICT-CALIBRATION-") < 0, "compiled A2 calibration approvals in preview")
         bounds = linked_section_bounds(data, b"__t3k_a2_preview", error)
         require(bounds is not None, error)
