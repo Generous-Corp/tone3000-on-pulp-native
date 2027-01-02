@@ -1,5 +1,6 @@
 #pragma once
 
+#include "A2ApprovalIdentity.hpp"
 #include "A2CallbackTiming.hpp"
 #include "A2GpuStatus.hpp"
 #include "A2TimingSelection.hpp"

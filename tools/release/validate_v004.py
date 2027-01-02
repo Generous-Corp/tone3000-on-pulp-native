@@ -26,6 +26,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
 import a2_release_timing as timing_gate
+import preview_records
 
 NAME = "TONE3000 Native Preview"
 INSTALLER_SCHEMA = "tone3000.installer-validation.v2"
@@ -884,11 +885,13 @@ def _read_a2_calibration_receipt(args, sdk_hash, vellum_hash):
             "approved": receipt, "timing": timing}
 
 
-def check_uncalibrated_executable(binary):
+def check_uncalibrated_executable(binary, *, preview_manifest_sha256=None):
     with timing_gate.open_directory(binary.parent) as directory, \
             timing_gate.open_file(directory, binary.name) as (source, info):
         require(info.st_nlink == 1 and info.st_size > 0, "invalid A2 product executable")
         timing_gate.executable_identity(source, None)
+        if preview_manifest_sha256 is not None:
+            preview_records.check_identity(source, preview_manifest_sha256)
 
 
 def _check_a2_calibration_evidence(receipt, found):
@@ -938,7 +941,7 @@ def _check_a2_calibration_evidence(receipt, found):
     return timing_gate.release_pair(receipt["timing"], records)
 
 
-def check_payloads(root, args, sdk_hash, vellum_hash, provider, *, a2_receipt=None,
+def check_payloads(root, args, sdk_hash, vellum_hash, provider, *, a2_receipt=None, preview_pins=None,
                    release_version=VERSION):
     expected = expansion_identity(root)
 
@@ -1005,7 +1008,7 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider, *, a2_receipt=No
         bundle, wrapped = found[path]
         check_bundle(bundle, fmt, args, sdk_hash, vellum_hash, provider, inspect, wrapped=wrapped,
                      release_version=release_version)
-        check_resource_inventory(bundle, fmt, a2_enabled=a2_receipt is not None,
+        check_resource_inventory(bundle, fmt, a2_enabled=a2_receipt is not None or preview_pins is not None,
                                  pace_enabled=wrapped)
         # Hash the actual verified expanded bundle with the same shared
         # fingerprint used by the live verifier. AAX includes its PACE tree.
@@ -1014,7 +1017,14 @@ def check_payloads(root, args, sdk_hash, vellum_hash, provider, *, a2_receipt=No
             # The signed PACE subtree has passed sign-only verification above.
             verified_aax = bundle_inventory[fmt]
         print(f"PASS: {fmt} payload, provenance and Apple signature", file=sys.stderr)
-    release_pair = _check_a2_calibration_evidence(a2_receipt, found)
+    if preview_pins is not None:
+        for bundle, _ in found.values():
+            preview_records.check_files(bundle / "Contents/Resources", preview_pins)
+            check_uncalibrated_executable(bundle / "Contents/MacOS" / NAME,
+                                          preview_manifest_sha256=args.preview_manifest_sha256)
+        release_pair = None
+    else:
+        release_pair = _check_a2_calibration_evidence(a2_receipt, found)
     unchanged()
     require(set(bundle_inventory) == set(BUNDLES.values()), "incomplete verified bundle SHA-256 inventory")
     return bundle_inventory, verified_aax, release_pair
@@ -1182,12 +1192,33 @@ def require_retail_aax(record):
             "Fusion copy protection is unnecessary. Use --inspect-only for internal checks.")
 
 
+class ReleaseChoice(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error(f"duplicate {option_string}")
+        setattr(namespace, self.dest, values)
+
+
+def preview_requested(args):
+    # Version and absent inputs never opt a release into preview.
+    policy = getattr(args, "release_class", "strict")
+    require(policy in ("strict", "preview"), "unknown release class")
+    if policy == "strict":
+        return False
+    require(expected_release_version(args) == "0.0.5", "preview is only available for 0.0.5")
+    return True
+
+
 def validate(args, *, inspect_only=False):
     release_version = expected_release_version(args)
+    preview = preview_requested(args)
+    require(not (preview and inspect_only), "preview requires full installer verification")
     require(re.fullmatch("[A-Z0-9]{10}", args.team), "invalid Developer ID team")
     sdk_hash, vellum_hash, (name, image) = verify_archives(args, release=not inspect_only)
     provider = name, provider_digest(image)
     a2_receipt = _read_a2_calibration_receipt(args, sdk_hash, vellum_hash)
+    require(not preview or a2_receipt is None, "preview cannot carry calibrated evidence")
+    preview_pins = preview_records.manifest(args, preview)
     ancestors = snapshot_root_identity()
     prefix = f"tone3000-v{release_version.replace('.', '')}-"
     with tempfile.TemporaryDirectory(prefix=prefix, dir=SNAPSHOT_ROOT) as directory:
@@ -1219,7 +1250,7 @@ def validate(args, *, inspect_only=False):
         installer("pkgutil", "--expand-full", pkg, root)
         bundle_inventory, verified_aax, release_pair = check_payloads(
             root, args, sdk_hash, vellum_hash, provider, a2_receipt=a2_receipt,
-            release_version=release_version)
+            preview_pins=preview_pins, release_version=release_version)
         assert_pinned()
         require(package_sha256(pkg) == digest, "package snapshot changed during validation")
         assert_pinned()
@@ -1236,6 +1267,12 @@ def validate(args, *, inspect_only=False):
                "bundle_sha256_by_format": bundle_inventory}
     require_retail_aax(receipt)
     require_retail_bundle_inventory(receipt)
+    if preview:
+        require(release_pair is None, "preview cannot claim a measured pair")
+        receipt["release_class"] = "preview"
+        receipt["preview_manifest_sha256"] = args.preview_manifest_sha256
+        receipt["preview_records"] = preview_pins
+        return receipt
     if a2_on_cpu_for_version(release_version):
         # check_payloads already refused calibration records and timing tables in all five products.
         require(a2_receipt is None, "v0.0.4 runs A2 on the CPU. Build and validate it without A2 calibration or timing.")
@@ -1280,10 +1317,29 @@ def add_calibration_arguments(parser):
                         help="provider build ID recorded in the A2 calibration staging receipt")
 
 
+def add_preview_arguments(parser):
+    parser.add_argument("--release-class", choices=("strict", "preview"), action=ReleaseChoice,
+                        help="strict by default. Preview still requires a signed, stapled retail package")
+    parser.add_argument("--preview-manifest", type=Path, action=ReleaseChoice)
+    parser.add_argument("--preview-manifest-sha256", action=ReleaseChoice)
+
+
+def release_args(parser, argv):
+    args = parser.parse_args(argv)
+    args.release_class = args.release_class or "strict"
+    versions = args.release_version or [VERSION]
+    if args.release_class == "preview" and len(versions) != 1:
+        parser.error("duplicate --release-version")
+    # Preserve argparse's original last-value semantics for strict releases.
+    args.release_version = versions[-1]
+    return args
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("package", type=Path)
-    parser.add_argument("--release-version", choices=RELEASE_VERSIONS, default=VERSION,
+    add_preview_arguments(parser)
+    parser.add_argument("--release-version", choices=RELEASE_VERSIONS, action="append",
                         help="installer release version to validate")
     parser.add_argument("--package-sha256", required=True, help="pinned post-staple installer SHA-256")
     add_provenance_arguments(parser)
@@ -1292,7 +1348,7 @@ def main(argv=None):
     parser.add_argument("--inspect-only", action="store_true",
                         help="inspect an internal package, including Apple-only AAX, without a release receipt")
     try:
-        args = parser.parse_args(argv)
+        args = release_args(parser, argv)
         receipt = validate(args, inspect_only=args.inspect_only)
     except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException,
             ET.ParseError, tarfile.TarError, EOFError, subprocess.CalledProcessError) as error:

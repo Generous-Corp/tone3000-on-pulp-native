@@ -15,7 +15,7 @@ import validate_v004 as installer
 import verify_v004_publication as gate
 import stage_a2_calibration
 from test_stage_a2_timing import DAWN
-from test_validate_v004 import (CalibrationFixture, MODEL, OS_BUILD, WRONG_M5_GPUS, calibrated_fixture,
+from test_validate_v004 import (preview_fixture, CalibrationFixture, MODEL, OS_BUILD, WRONG_M5_GPUS, calibrated_fixture,
                                 calibration_targets, unchecked_gpu_identity, wrong_gpu_targets)
 
 
@@ -133,6 +133,12 @@ class Publication(CalibrationFixture, unittest.TestCase):
             with self.subTest(phase=phase):
                 self.assertEqual(self.check(dict(self.release, draft=phase == "draft"),
                                             [self.tag], phase, reject=reason), 0)
+
+    def test_preview_receipt_cannot_enter_the_strict_route(self):
+        # Even a repinned receipt with every strict input supplied cannot switch class.
+        self.receipt.write_text(json.dumps(dict(self.record, release_class="preview")))
+        self.pin = hashlib.sha256(self.receipt.read_bytes()).hexdigest()
+        self.assert_local_failure("installer release class mismatch")
 
     def test_private_nam_errors_are_role_only(self):
         model = self.root / "private-model-canary.nam"
@@ -696,6 +702,218 @@ class Publication(CalibrationFixture, unittest.TestCase):
         assets = self.release["assets"]
         for altered in (assets[:1], assets + assets[:1], [assets[0], assets[0]]):
             self.check(dict(self.release, assets=altered), [], reject=True)
+
+
+class PreviewPublication(unittest.TestCase):
+    """Repin the input on each change. No API, account or installed host is needed."""
+
+    REQUIRED = ("TONE3000 starts on the CPU. We recommend keeping it on the CPU.\n\n"
+                "A2 on the GPU is experimental and off by default. Its performance has not been fully tested or tuned. "
+                "Audio can drop out on a busy computer.\n\n"
+                "A2 on the GPU is available on M3 Ultra (Lite and Full) and M5 Max (Lite only), "
+                "each on the macOS build it was measured on, at the buffer settings that passed for the selected delay. "
+                "Everything else plays on the CPU. That includes A2 Full on M5 Max, "
+                "where GPU results varied between tests.\n\n"
+                "A2 on the GPU works only on Macs it was measured on. "
+                "A macOS update turns it off until it is measured again.\n\n"
+                "To try the GPU, use the GPU toggle on the main screen. Switch it off to return to the CPU.")
+    DELAY = ("In Settings, open Experimental GPU to change GPU delay. Safer is the default. "
+             "Lower gives the GPU less time to finish each block. "
+             "If a change is pending, stop playback and check the status before continuing.")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        name = "TONE3000-0.0.5.pkg"
+        package = b"stapled fixture"
+        digest = hashlib.sha256(package).hexdigest()
+        self.files = {35: package, 36: f"{digest}  {name}\n".encode()}
+        self.record = dict(schema=installer.INSTALLER_SCHEMA, version="0.0.5", release_class="preview",
+                           source="a" * 40, team="B" * 10, package_size=len(package), package_sha256=digest,
+                           pace_verified=True, pace_verified_aax_sha256="1" * 64, copy_protected=False,
+                           bundle_sha256_by_format={fmt: "1" * 64 for fmt in installer.BUNDLES.values()},
+                           **installer.APPROVED_SDK_V005._asdict())
+        self.inputs = SimpleNamespace(package=self.root / name)
+        self.record["preview_records"] = preview_fixture(self, self.inputs, [])
+        self.record["preview_manifest_sha256"] = self.inputs.preview_manifest_sha256
+        self.tag = "v0.0.5-r1"
+        self.host = {"sign_in": "not tested"}
+        url = gate.API + "/releases"
+        assets = [dict(id=i, url=f"{url}/assets/{i}", name=name + (".sha256" if i == 36 else ""),
+                       size=len(data), state="uploaded", digest="sha256:" + hashlib.sha256(data).hexdigest())
+                  for i, data in self.files.items()]
+        self.release = dict(id=34, url=url + "/34", tag_name=self.tag, name="TONE3000 0.0.5 preview",
+                            body=self.REQUIRED, target_commitish="a" * 40, draft=True, prerelease=False, assets=assets)
+
+    def arguments(self):
+        receipt, host = self.root / "receipt", self.root / "host"
+        receipt.write_text(json.dumps(self.record))
+        pin = hashlib.sha256(receipt.read_bytes()).hexdigest()
+        host.write_text(json.dumps({"installer_sha256": pin, **self.host}))
+        return ["--release-version", "0.0.5", "--release-class", "preview",
+                "--phase", "draft" if self.release["draft"] else "public",
+                "--receipt", str(receipt), "--receipt-sha256", pin, "--release-id", "34",
+                "--package-id", "35", "--checksum-id", "36",
+                "--preview-manifest", str(self.inputs.preview_manifest),
+                "--preview-manifest-sha256", self.inputs.preview_manifest_sha256,
+                "--host-receipt", str(host), "--host-receipt-sha256", hashlib.sha256(host.read_bytes()).hexdigest()]
+
+    def publish(self, *, reject=False, argv=None):
+        refs = [] if self.release["draft"] else [tag_row(self.tag)]
+        actual_run = subprocess.run
+        requested = []
+
+        def run(cmd, **kwargs):
+            if cmd[0] == "git":
+                return actual_run(cmd, **kwargs)
+            self.assertEqual(cmd[:2], ["ghread", "api"])
+            self.assertEqual(cmd[3:], ["-H", "Accept: application/octet-stream"])
+            self.assertTrue(kwargs["check"])
+            asset = int(cmd[2].split("/")[-1])
+            self.assertEqual(cmd[2], f"{gate.API}/releases/assets/{asset}")
+            requested.append(asset)
+            if self.files[asset] is None:
+                raise subprocess.CalledProcessError(1, cmd)
+            kwargs["stdout"].write(self.files[asset])
+
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(gate, "github", side_effect=[refs, self.release]), patch.object(subprocess, "run", run), \
+                redirect_stdout(out), redirect_stderr(err):
+            if reject:
+                with self.assertRaises(SystemExit):
+                    gate.main(self.arguments() if argv is None else argv)
+                self.assertEqual(out.getvalue(), "")
+                self.assertNotIn("PRIVATE", err.getvalue())
+                return
+            gate.main(self.arguments() if argv is None else argv)
+        self.assertCountEqual(requested, [35, 36])
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["release_class"], "preview")
+        self.assertEqual(result["sign_in"], self.host["sign_in"])
+        self.assertEqual(result["notes_sha256"], hashlib.sha256(self.release["body"].encode()).hexdigest())
+        self.assertFalse(any(k.startswith(("live_", "a2_")) for k in result))
+
+    def test_preview_draft_and_public(self):
+        for draft in (True, False):
+            self.release["draft"] = draft
+            for sign_in in ("pass", "fail", "not tested"):
+                self.host["sign_in"] = sign_in
+                self.publish()
+        self.release["body"] += "\n\n" + self.DELAY + "\n"
+        self.publish()
+        self.host["playback"] = {"Logic": "pass", "REAPER": "fail", "Pro Tools": "not tested", "Standalone": "pass"}
+        self.publish(reject=True)
+        self.release["body"] += ("\nPlayback with GPU off and on\n\n- Logic — pass\n- REAPER — fail\n"
+                                 "- Pro Tools — not tested\n- Standalone — pass\n")
+        self.publish()
+        self.release["body"] = self.release["body"].replace("REAPER — fail", "REAPER — pass")
+        self.publish(reject=True)
+
+    def test_preview_requires_explicit_class_and_unmixed_inputs(self):
+        argv = self.arguments()
+        for bad in (argv[:2] + argv[4:], argv + ["--release-class=preview"], argv + ["--release-class=strict"],
+                    argv + ["--live-collection", "PRIVATE"], argv + ["--a2-calibration-receipt", "PRIVATE"],
+                    argv[:1] + ["0.0.4"] + argv[2:], argv[:-2], argv[:-1] + ["0" * 64]):
+            self.publish(argv=bad, reject=True)
+        for value in ("strict", None, "other"):
+            self.record["release_class"] = value
+            self.publish(reject=True)
+        del self.record["release_class"]
+        self.publish(reject=True)
+
+    def test_preview_rejects_claims_and_unknown_receipt_fields(self):
+        for key, value in (("a2_release_pair", ["Lite", "Full"]), ("qualified", True), ("timing_pass", True),
+                           ("calibrated", True), ("notes", "PRIVATE"), ("release_version", "0.0.4"),
+                           ("pace_verified", False), ("copy_protected", True), ("pace_verified_aax_sha256", "2" * 64),
+                           ("preview_records", {}), ("preview_manifest_sha256", "1" * 64),
+                           ("sdk", "1.321.0"), ("bundle_sha256_by_format", {"AAX": "1" * 64})):
+            with self.subTest(key=key), patch.dict(self.record, {key: value}):
+                self.publish(reject=True)
+
+    def test_preview_requires_pinned_sign_in_metadata_only(self):
+        for host in ({}, {"sign_in": "PRIVATE"}, {"sign_in": True}, {"sign_in": "pass", "qualified": True},
+                     {"sign_in": "pass", "installer_sha256": "a" * 64}, {"sign_in": "fail", "playback": {}}):
+            self.host = host
+            self.publish(reject=True)
+
+    def test_preview_duplicate_host_key_even_when_repinned(self):
+        argv = self.arguments()
+        path = self.root / "host"
+        path.write_bytes(b'{"sign_in":"pass",' + path.read_bytes()[1:])
+        argv[-1] = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.publish(argv=argv, reject=True)
+
+    def test_preview_playback_enum_even_when_notes_agree(self):
+        self.host["playback"] = {"Logic": "unknown", "REAPER": "pass", "Pro Tools": "fail", "Standalone": "pass"}
+        self.release["body"] += ("\n\nPlayback with GPU off and on\n\n- Logic — unknown\n- REAPER — pass\n"
+                                 "- Pro Tools — fail\n- Standalone — pass")
+        self.publish(reject=True)
+
+    def test_preview_download_length_independent_of_digest(self):
+        originals = self.files.copy()
+        for asset, original in originals.items():
+            # Model a successful hash comparison even for a short download.
+            with self.subTest(asset=asset), patch.dict(self.files, {asset: original[:-1]}), \
+                    patch.object(installer, "stream_sha256",
+                                 side_effect=[hashlib.sha256(data).hexdigest() for data in originals.values()]):
+                self.publish(reject=True)
+
+    def test_preview_notes_require_measured_tiers_build_and_buffer_limits(self):
+        changes = (
+            ("M3 Ultra (Lite and Full)", "M3 Ultra"),
+            ("M5 Max (Lite only)", "M5 Max (Lite and Full)"),
+            ("each on the macOS build it was measured on", "on every macOS build"),
+            ("at the buffer settings that passed", "at any buffer size"),
+            ("at the buffer settings that passed for the selected delay", "at any buffer size"),
+            ("Everything else plays on the CPU.", ""),
+            ("That includes A2 Full on M5 Max, where GPU results varied between tests.", ""),
+            ("where GPU results varied between tests", "where GPU timing passed"),
+        )
+        for original, replacement in changes:
+            with self.subTest(original=original):
+                self.assertEqual(self.REQUIRED.count(original), 1)
+                self.release["body"] = self.REQUIRED.replace(original, replacement)
+                self.publish(reject=True)
+
+    def test_preview_rejects_clean_omissions_with_and_without_delay_instructions(self):
+        paragraph = self.REQUIRED.split("\n\n")[2]
+        availability, fallback, explanation = paragraph.removesuffix(".").split(". ")
+        omissions = (availability + ". ", fallback + ". ", " " + explanation + ".",
+                     paragraph + "\n\n", " for the selected delay")
+        for delay in (False, True):
+            body = self.REQUIRED + ("\n\n" + self.DELAY if delay else "")
+            for removed in omissions:
+                with self.subTest(delay=delay, removed=removed):
+                    self.assertEqual(body.count(removed), 1)
+                    self.release["body"] = body.replace(removed, "")
+                    self.publish(reject=True)
+
+    def test_preview_no_unreviewed_public_claims(self):
+        for bad in ("", None, self.REQUIRED.replace("experimental", "tested"), self.REQUIRED.replace("off", "on"),
+                    self.REQUIRED.replace("only on Macs", "on all Macs"),
+                    self.REQUIRED.replace("turns it off", "keeps it on"),
+                    self.REQUIRED.replace("not been", "been"), self.REQUIRED.replace("can drop out", "works"),
+                    self.REQUIRED.replace("recommend", "discourage"), self.REQUIRED + "\nCalibrated",
+                    self.REQUIRED + "\nGPU qualified", self.REQUIRED + "\n**Timing** passed",
+                    self.REQUIRED + "\n<!-- PRIVATE -->"):
+            self.release["body"] = bad
+            self.publish(reject=True)
+        self.release.update(body=self.REQUIRED, name="Timing passed")
+        self.publish(reject=True)
+
+    def test_preview_rejects_unreviewed_asset_labels(self):
+        self.release["assets"][0]["label"] = "Qualified"
+        self.publish(reject=True)
+
+    def test_preview_checks_both_downloads_despite_valid_metadata(self):
+        for asset, original in self.files.copy().items():
+            for changed in (None, original[:-1], original + b"x", b"x" + original[1:]):
+                with self.subTest(asset=asset), patch.dict(self.files, {asset: changed}):
+                    self.publish(reject=True)
+        for field, value in (("digest", "sha256:" + "3" * 64), ("size", 1), ("state", "new")):
+            with patch.dict(self.release["assets"][0], {field: value}):
+                self.publish(reject=True)
 
 
 class CpuPublication(unittest.TestCase):

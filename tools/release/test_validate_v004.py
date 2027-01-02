@@ -8,6 +8,7 @@ import shutil
 import stat
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -20,6 +21,7 @@ from unittest.mock import patch
 from urllib.parse import quote, unquote
 
 import validate_v004 as gate
+import preview_records
 from test_a2_measured_timing import FULL, LITE, MODEL, OS_BUILD, _fail, _manifest, _json
 from a2_measured_timing import measured_header, timing_link_blob
 import a2_measured_timing
@@ -490,6 +492,75 @@ class A2CalibrationEvidence(CalibrationFixture, unittest.TestCase):
         (resources / self.filename).write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "hash mismatch"):
             gate._check_a2_calibration_evidence(receipt, self.bundles)
+
+
+def preview_payload(args):
+    return (b'{"manifest_sha256":"' + args.preview_manifest_sha256.encode() +
+            b'","provider_build":"vellum-sdk-0.2.16:libvellum-skia-dawn-provider-2c1717bf17ee",'
+            b'"schema":"t3k.a2-preview-records.v1","sdk_version":"1.333.0"}\0')
+
+
+def preview_fixture(test, args, folders, *, full=False):
+    # Synthetic bytes exercise independent authorization, not SDK eligibility.
+    names = ["Mac15,14-26C91-lite.json", "Mac15,14-26C91-full.json", "Mac17,7-26C62-lite.json"]
+    if full:
+        names.append("Mac17,7-26C62-full.json")
+    records = {name: ("test " + name).encode() for name in names}
+    pins = {name: hashlib.sha256(data).hexdigest() for name, data in records.items()}
+    approved = patch.object(preview_records, "REVIEWED", pins)
+    approved.start()
+    test.addCleanup(approved.stop)
+    args.release_class = "preview"
+    args.preview_manifest = args.package.parent.resolve() / "preview.json"
+    args.preview_manifest.write_text(json.dumps(dict(
+        schema="t3k.a2-preview-records.v1", sdk_version="1.333.0", provider_build=preview_records.PROVIDER,
+        records=[dict(filename=name, sha256=pin) for name, pin in pins.items()])))
+    args.preview_manifest_sha256 = hashlib.sha256(args.preview_manifest.read_bytes()).hexdigest()
+    for folder in folders:
+        dest = folder / "A2Calibration"
+        dest.mkdir()
+        for name, data in records.items():
+            (dest / name).write_bytes(data)
+    # Installer fixtures start with a bare Mach-O header. Staging fixtures
+    # also need their catalog section and governed executable digests.
+    for fmt, bundle in getattr(test, "bundles", {}).items():
+        image = bytearray(arm64_macho(preview_payload(args), prefix=fmt.encode()))
+        struct.pack_into("<I", image, 12, 2 if fmt == "Standalone" else 8)
+        binary = bundle / "Contents/MacOS" / gate.NAME
+        binary.write_bytes(image.replace(b"__t3k_a2_timing\0", b"__t3k_a2_preview"))
+    return pins
+
+
+class ReviewedPreviewPins(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("clang++"), "Apple Clang required")
+    def test_preview_excludes_strict_approvals_at_the_consumer(self):
+        src = Path(__file__).resolve().parents[2] / "native/src"
+        host = (src / "A2Host.hpp").read_text()
+        self.assertIn('#include "A2ApprovalIdentity.hpp"', host)
+
+        def preprocess(*definitions):
+            return subprocess.run(["clang++", "-E", "-P", "-x", "c++", "-std=c++20",
+                                   *("-DT3K_HAS_A2_" + macro + "=1" for macro in definitions),
+                                   "-I", str(src), "-"], input=b'#include "A2ApprovalIdentity.hpp"\n',
+                                  capture_output=True, timeout=30)
+
+        marker = b"T3K-A2-STRICT-CALIBRATION-v1"
+        for macros in ((), ("PREVIEW_RECORDS",), ("CALIBRATION_APPROVALS",)):
+            result = preprocess(*macros)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(marker in result.stdout, "CALIBRATION_APPROVALS" in macros)
+        for incompatible in ("CALIBRATION_APPROVALS", "MEASURED_TIMING_APPROVALS"):
+            with self.subTest(incompatible=incompatible):
+                result = preprocess("PREVIEW_RECORDS", incompatible)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"cannot be combined with strict approvals", result.stderr)
+
+    def test_production_preview_pins(self):
+        self.assertEqual(preview_records.REVIEWED, {
+            "Mac15,14-26C91-lite.json": "77e914ff448abc109071c4320cf223b8760527ae91d6c85b6ef8d8a9936a6ac3",
+            "Mac15,14-26C91-full.json": "09112e37e1c563e10d49062674f6bc0f892a4b5da6004cc8513b54bcd821e2a2",
+            "Mac17,7-26C62-lite.json": "5bf2258759b03e8ca4b79beb0c4fc4e4bfa5f51d0b0c59634a855c57f89c9149",
+        })
 
 
 class InstallerChecks(CalibrationFixture, unittest.TestCase):
@@ -2444,6 +2515,175 @@ class InstallerChecks(CalibrationFixture, unittest.TestCase):
             suffix = "app" if fmt == "Standalone" else fmt.lower()
             package = self.root / "expanded" / f"{gate.NAME}.{suffix}.pkg" / "PackageInfo"
             package.write_bytes(package.read_bytes().replace(b"0.0.4", version.encode()))
+
+    def test_preview_retail_receipt_both_interfaces(self):
+        self.set_fixture_release_version("0.0.5")
+        pins = preview_fixture(self, self.args, [self.record(fmt).parent for fmt in self.bundles])
+        self.add_pace_signature()
+        with self.successor_sdk_approval(), redirect_stdout(io.StringIO()) as output:
+            calls = self.check()
+            self.check(argv=self.cli_args())
+        self.assertEqual(json.loads(output.getvalue()), self.receipt)
+        self.assertEqual(self.receipt.get("release_class"), "preview")
+        self.assertEqual(self.receipt.get("preview_records"), pins)
+        self.assertEqual(self.receipt.get("preview_manifest_sha256"), self.args.preview_manifest_sha256)
+        self.assertFalse(any(key.startswith("a2_") for key in self.receipt))
+        self.assertEqual(set(self.receipt["bundle_sha256_by_format"]), set(gate.BUNDLES.values()))
+        self.assertIn(("pkgutil", "--check-signature"), [c[:2] for c in calls])
+        self.assertIn(("xcrun", "stapler", "validate"), [c[:3] for c in calls])
+        for kind in ("install", "execute"):
+            self.assertIn(("spctl", "--assess", "--type", kind), [c[:4] for c in calls])
+        self.assertEqual(11, sum(c[:2] == ("codesign", "--verify") for c in calls))
+        self.assertEqual(1, sum(c[:2] == (gate.WRAPTOOL, "verify") for c in calls))
+
+    def test_preview_never_inferred_or_available_for_legacy(self):
+        self.args.release_class = "preview"
+        with self.assertRaisesRegex(ValueError, "only available"):
+            self.check()
+        self.set_fixture_release_version("0.0.5")
+        self.add_pace_signature()
+        del self.args.release_class
+        with self.successor_sdk_approval():
+            for options in ([], ["--release-class", "strict"]):
+                with self.assertRaisesRegex(SystemExit, "pinned A2 calibration"):
+                    self.check(argv=self.cli_args() + options)
+            for pair in (["--release-class", "strict"], ["--release-version", "0.0.4"]):
+                with self.assertRaises(SystemExit) as error:
+                    self.check(argv=pair + self.cli_args() + ["--release-class=preview"])
+                self.assertEqual(error.exception.code, 2)
+
+    def test_preview_rejects_calibration_and_inspection(self):
+        self.set_fixture_release_version("0.0.5")
+        self.args.release_class = "preview"
+        self.add_release_evidence()
+        with self.successor_sdk_approval():
+            with self.assertRaisesRegex(ValueError, "cannot carry calibrated"):
+                self.check()
+            with self.assertRaisesRegex(ValueError, "full installer"):
+                self.check(inspect_only=True)
+
+    def test_preview_requires_all_signatures_staple_gatekeeper_and_identity(self):
+        self.set_fixture_release_version("0.0.5")
+        preview_fixture(self, self.args, [self.record(fmt).parent for fmt in self.bundles], full=True)
+        with self.successor_sdk_approval():
+            with self.assertRaisesRegex(ValueError, "retail Pro Tools"):
+                self.check()
+            self.add_pace_signature()
+            for tool in ("pkgutil", "xcrun", "spctl", "codesign", gate.WRAPTOOL):
+                with self.subTest(tool=tool), self.assertRaises(subprocess.CalledProcessError):
+                    self.check(fail=tool)
+            with self.assertRaisesRegex(ValueError, "sign-only"):
+                self.check(vendor_response="The binary was wrapped.")
+            path = self.record("VST3")
+            record = json.loads(path.read_bytes())
+            record["product"]["version"] = "0.0.4"
+            path.write_text(json.dumps(record))
+            with self.assertRaisesRegex(ValueError, "provenance"):
+                self.check()
+
+    def test_preview_records_in_every_installed_bundle(self):
+        self.set_fixture_release_version("0.0.5")
+        self.add_pace_signature()
+        pins = preview_fixture(self, self.args, [self.record(fmt).parent for fmt in self.bundles], full=True)
+        with self.successor_sdk_approval():
+            self.check()
+            self.assertEqual(self.receipt["preview_records"], pins)
+            for fmt in self.bundles:
+                directory = self.record(fmt).parent / "A2Calibration"
+                target = directory / "Mac17,7-26C62-full.json"
+                data = target.read_bytes()
+                target.write_bytes(b"x" + data[1:])
+                with self.subTest(fmt=fmt), self.assertRaisesRegex(ValueError, "preview record SHA"):
+                    self.check()
+                target.unlink()
+                with self.subTest(fmt=fmt), self.assertRaisesRegex(ValueError, "preview requires exactly"):
+                    self.check()
+                target.write_bytes(data)
+            binary = self.bundles["AU"] / "Contents/MacOS" / gate.NAME
+            with binary.open("ab") as output:
+                output.write(b"__t3k_a2_timing")
+            with self.assertRaisesRegex(ValueError, "timing approval"):
+                self.check()
+
+    def test_preview_installer_refuses_calibration_alone_in_each_format(self):
+        self.set_fixture_release_version("0.0.5")
+        self.add_pace_signature()
+        preview_fixture(self, self.args, [self.record(fmt).parent for fmt in self.bundles])
+        with self.successor_sdk_approval():
+            self.check()
+            for fmt, bundle in self.bundles.items():
+                binary = bundle / "Contents/MacOS" / gate.NAME
+                clean = binary.read_bytes()
+                for invalid, message in (
+                        (clean + b"T3K-A2-STRICT-CALIBRATION-v1\0", "compiled A2 calibration"),
+                        (clean.replace(b"__t3k_a2_preview", b"__other_section\0"), "linked A2 preview")):
+                    binary.write_bytes(invalid)
+                    with self.subTest(fmt=fmt, message=message), self.assertRaisesRegex(ValueError, message):
+                        self.check()
+                    binary.write_bytes(clean)
+
+    def test_preview_identity_is_unique_mapped_and_exact(self):
+        preview_fixture(self, self.args, [])
+        binary = self.bundles["CLAP"] / "Contents/MacOS" / gate.NAME
+        image = binary.read_bytes()
+        payload = preview_payload(self.args)
+        digest = self.args.preview_manifest_sha256
+        gate.check_uncalibrated_executable(binary, preview_manifest_sha256=digest)
+        for defect, bad in (
+                ("absent", arm64_macho()),
+                ("appended", arm64_macho(suffix=payload)),
+                ("duplicate", image + payload),
+                ("manifest", image.replace(digest.encode(), b"a" * 64)),
+                ("provider", image.replace(b"2c1717bf17ee", b"2c1717bf17ef")),
+                ("SDK", image.replace(b"1.333.0", b"1.333.1")),
+                ("schema", image.replace(b"records.v1", b"records.v2")),
+                ("terminator", image[:-1] + b"x"),
+                ("segment", image.replace(b"__DATA_CONST", b"__DATA_OTHER")),
+                ("unmapped", image[:32 + 72 + 32] + bytes(8) + image[32 + 72 + 40:])):
+            binary.write_bytes(bad)
+            with self.subTest(defect=defect), self.assertRaisesRegex(ValueError, "linked A2 preview"):
+                gate.check_uncalibrated_executable(binary, preview_manifest_sha256=digest)
+
+    def test_preview_manifest_is_independent_and_closed(self):
+        self.set_fixture_release_version("0.0.5")
+        args = self.args
+        pins = preview_fixture(self, args, [])
+        self.assertEqual(preview_records.manifest(args, True), pins)
+        with self.assertRaisesRegex(ValueError, "strict releases"):
+            preview_records.manifest(args, False)
+        obj = json.loads(args.preview_manifest.read_bytes())
+        rows = obj["records"]
+        args.preview_manifest_sha256 = "0" * 64
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            preview_records.manifest(args, True)
+        bad = [dict(obj, schema="other"), dict(obj, sdk_version="1.332.0"), dict(obj, provider_build="stale"),
+               dict(obj, qualified=True), dict(obj, records=rows[:-1]), dict(obj, records=rows+[rows[0]]),
+               dict(obj, records=[rows[1], *rows[1:]])]
+        for delta in (dict(filename="../fake"), dict(sha256="1" * 64), dict(qualified=True)):
+            bad.append(dict(obj, records=[dict(rows[0], **delta), *rows[1:]]))
+        for raw in [json.dumps(item) for item in bad] + ['{"schema":"fake",' + json.dumps(obj)[1:]]:
+            args.preview_manifest.write_text(raw)
+            args.preview_manifest_sha256 = hashlib.sha256(args.preview_manifest.read_bytes()).hexdigest()
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                preview_records.manifest(args, True)
+
+    def test_preview_rejects_extra_and_linked_files(self):
+        root = self.root.resolve()
+        pins = preview_fixture(self, self.args, [root])
+        folder = root / "A2Calibration"
+        path = folder / next(iter(pins))
+        extra = folder / "extra"
+        extra.write_bytes(b"x")
+        with self.assertRaises(ValueError):
+            preview_records.check_files(root, pins)
+        extra.unlink()
+        external = root / "external"
+        path.rename(external)
+        for link in (os.symlink, os.link):
+            link(external, path)
+            with self.assertRaises(ValueError):
+                preview_records.check_files(root, pins)
+            path.unlink()
 
     def test_v005_checks_all_five_formats_with_one_expected_version(self):
         self.set_fixture_release_version("0.0.5")

@@ -155,6 +155,29 @@ class PreflightBOMChecks(unittest.TestCase):
 
 
 class ReleaseVersionChecks(unittest.TestCase):
+    def test_strict_parsers_match_parent_at_validation(self):
+        provenance = ["source", "sdk", "sdk-archive", "sdk-archive-sha256", "vellum-version",
+                      "vellum-archive", "vellum-archive-sha256", "pulp"]
+        for module, boundary, first, extra in (
+                (stage, "stage", [], ["sdk-prefix", "pulp-source", "build", "build-checksums",
+                                     "build-checksums-sha256", "stage"]),
+                (gate, "validate", ["package"], ["package-sha256", "team"])):
+            args = first + ["--" + key + "=fixture" for key in provenance + extra]
+            # Both original parsers use argparse store with default 0.0.4.
+            for versions, expected in (((), "0.0.4"), (("0.0.5",), "0.0.5"),
+                                       (("0.0.5", "0.0.5"), "0.0.5"),
+                                       (("0.0.4", "0.0.5"), "0.0.5"),
+                                       (("0.0.5", "0.0.4"), "0.0.4")):
+                with self.subTest(boundary=boundary, versions=versions), \
+                        patch.object(module, boundary, return_value=None) as call:
+                    try:
+                        module.main(args + [item for v in versions for item in ("--release-version", v)])
+                    except SystemExit as error:
+                        self.fail(f"strict parser exited before validation ({error.code})")
+                    call.assert_called_once()
+                    parsed = call.call_args.args[0]
+                    self.assertEqual((parsed.release_class, parsed.release_version), ("strict", expected))
+
     def test_default_and_explicit_versions(self):
         self.assertEqual(stage.release_version(Namespace()), gate.VERSION)
         self.assertEqual(stage.release_version(Namespace(release_version="0.0.5")), "0.0.5")
@@ -769,6 +792,165 @@ PULP_ENABLE_AAX:UNINITIALIZED=ON
 
     def test_v004_does_not_require_a2_provider_cache_settings(self):
         stage.verify_build_configuration(self.args)
+
+    def prepare_preview(self):
+        self._set_v005_a2_cache("T3K_REQUIRE_A2_PROVIDER:BOOL=ON", "_t3k_a2_api:INTERNAL=1")
+        for fmt, record in self.records.items():
+            info = stage.read_record(record)
+            info["product"]["version"] = "0.0.5"
+            write(record, info)
+            path = record.parents[1] / "Info.plist"
+            plist = plistlib.loads(path.read_bytes())
+            plist.update(CFBundleVersion="0.0.5", CFBundleShortVersionString="0.0.5")
+            if fmt == "AU":
+                plist["AudioComponents"][0]["version"] = 5
+            path.write_bytes(plistlib.dumps(plist))
+        pins = fixtures.preview_fixture(self, self.args, [p.parent for p in self.records.values()])
+        for fmt, record in self.records.items():
+            binary = record.parents[1] / "MacOS" / gate.NAME
+            literals = binary.read_bytes()[32 + 72 + 80:]
+            image = catalog_image(fmt, literals, fixtures.preview_payload(self.args))
+            binary.write_bytes(image.replace(b"__t3k_a2_timing\0", b"__t3k_a2_preview"))
+            report = next(record.parent.glob("*.control-shipping-report.json"))
+            write(report, dict(stage.read_record(report), artifact_size_bytes=binary.stat().st_size))
+        self.pin_executables()
+        with self.cache.open("a") as output:
+            output.write(f"T3K_A2_PREVIEW_MANIFEST:FILEPATH={self.args.preview_manifest}\n"
+                         f"T3K_A2_PREVIEW_MANIFEST_SHA256:STRING={self.args.preview_manifest_sha256}\n"
+                         f"T3K_A2_PREVIEW_PROVIDER_BUILD:STRING={stage.preview_records.PROVIDER}\n"
+                         "T3K_A2_CALIBRATION_MANIFEST:STRING=\n"
+                         "T3K_A2_CALIBRATION_MANIFEST_SHA256:STRING=\n"
+                         "T3K_A2_CALIBRATION_PROVIDER_BUILD:STRING=\n"
+                         "T3K_A2_TIMING_MANIFEST:STRING=\n"
+                         "T3K_A2_TIMING_MANIFEST_SHA256:STRING=\n"
+                         "T3K_A2_ADMISSION_RENDERER:BOOL=OFF\n")
+        return pins
+
+    def test_preview_cache_fields_individually(self):
+        self.prepare_preview()
+        valid = self.cache.read_text()
+        stage.preview_records.check_cache(self.args)
+        entries = [line for line in valid.splitlines() if line.startswith("T3K_A2_")]
+        self.assertEqual(len(entries), 9)
+        for line in entries:
+            key, setting = line.split(":", 1)
+            kind, value = setting.split("=", 1)
+            for defect, bad in (("missing", ""), ("duplicate", line + "\n" + line),
+                                ("unused", f"{key}:UNINITIALIZED={value}"),
+                                ("mistyped", f"{key}:PATH={value}"),
+                                ("different", f"{key}:{kind}={value}x")):
+                self.cache.write_text(valid.replace(line + "\n", bad + "\n"))
+                with self.subTest(key=key, defect=defect), self.assertRaisesRegex(ValueError, key):
+                    stage.preview_records.check_cache(self.args)
+        self.cache.write_text(valid.replace("T3K_A2_TIMING_MANIFEST:STRING=", "T3K_A2_TIMING_MANIFEST:STRING=x"))
+        with self.fixture.successor_sdk_approval(), self.assertRaisesRegex(ValueError, "T3K_A2_TIMING_MANIFEST"):
+            self.check()
+
+    def test_preview_cache_rejects_extra_release_settings(self):
+        self.prepare_preview()
+        valid = self.cache.read_text()
+        for validate in (stage.preview_records.check_cache, stage.verify_build_configuration):
+            self.cache.write_text(valid)
+            validate(self.args)
+            for extra in ("T3K_A2_PREVIEW_MANIFEST_SHA25:UNINITIALIZED=/stale.json",
+                          "T3K_A2_TIMING_MANIFEST_PATH:UNINITIALIZED=/unused.json",
+                          "T3K_A2_PREVIEW_UNUSED:STRING=ignored",
+                          "T3K_A2_CALIBRATION_EXTRA:STRING=",
+                          "T3K_A2_ADMISSION_RENDER:BOOL=OFF",
+                          '"T3K_A2_PREVIEW_OLD":STRING=ignored',
+                          "  T3K_A2_TIMING_UNUSED:INTERNAL=1",
+                          "T3K_A2_ADMISSION:STRING=unused"):
+                self.cache.write_text(valid + extra + "\n")
+                with self.subTest(validator=validate.__name__, extra=extra), \
+                        self.assertRaisesRegex(ValueError, "unexpected A2 release setting"):
+                    validate(self.args)
+
+    def test_preview_rejects_untyped_namespace_roots_before_checksums(self):
+        self.prepare_preview()
+        valid = self.cache.read_text()
+        with patch.object(stage, "governed_checksums", side_effect=AssertionError("reached checksums")):
+            for root in ("PREVIEW", "CALIBRATION", "TIMING", "ADMISSION"):
+                name = "T3K_A2_" + root
+                for key in (name, f'"{name}"'):
+                    for value in ("unused", "", "stale:path=old"):
+                        extra = f"{key}={value}"
+                        self.cache.write_text(valid + extra + "\n")
+                        for validate in (stage.preview_records.check_cache, stage.verify_build_configuration,
+                                         stage.stage):
+                            with self.subTest(validator=validate.__name__, extra=extra), \
+                                    self.assertRaisesRegex(ValueError, "unexpected A2 release setting"):
+                                validate(self.args)
+        self.assertFalse(os.path.lexists(self.args.stage))
+
+    def test_preview_cache_allows_unrelated_settings_and_preserves_strict(self):
+        self.prepare_preview()
+        with self.cache.open("a") as output:
+            output.write("T3K_A2_PROVIDER_API_AVAILABLE:BOOL=ON\n"
+                         "T3K_A2_PREVIEWER_THEME:STRING=dark\n"
+                         "T3K_A2_PREVIEWMANIFEST:STRING=x\n"
+                         "T3K_A2_TIMINGS_X:BOOL=ON\n"
+                         "OTHER_T3K_A2_TIMING_OPTION:STRING=T3K_A2_PREVIEW_UNUSED\n"
+                         "// T3K_A2_CALIBRATION_UNUSED:STRING=example\n"
+                         "# T3K_A2_ADMISSION_UNUSED:BOOL=OFF\n")
+        stage.preview_records.check_cache(self.args)
+        stage.verify_build_configuration(self.args)
+        with patch.object(stage, "governed_checksums", side_effect=StopIteration), self.assertRaises(StopIteration):
+            stage.stage(self.args)
+        with self.cache.open("a") as output:
+            output.write("T3K_A2_PREVIEW_UNUSED:STRING=ignored\n")
+        for policy in ("strict", None):
+            with self.subTest(policy=policy):
+                if policy is None:
+                    del self.args.release_class
+                else:
+                    self.args.release_class = policy
+                stage.verify_build_configuration(self.args)
+
+    def test_preview_staging_rejects_unused_cache_setting(self):
+        self.prepare_preview()
+        with self.cache.open("a") as output:
+            output.write("T3K_A2_PREVIEW_MANIFEST_SHA25:UNINITIALIZED=/stale.json\n")
+        with self.fixture.successor_sdk_approval(), self.assertRaisesRegex(ValueError, "unexpected A2 release setting"):
+            self.check()
+        self.assertFalse(os.path.lexists(self.args.stage))
+
+    def test_preview_staging_refuses_calibration_alone_in_each_format(self):
+        self.prepare_preview()
+        with self.fixture.successor_sdk_approval():
+            for fmt, record in self.records.items():
+                binary = record.parents[1] / "MacOS" / gate.NAME
+                clean = binary.read_bytes()
+                report = next(record.parent.glob("*.control-shipping-report.json"))
+                for invalid, message in (
+                        (clean + b"T3K-A2-STRICT-CALIBRATION-v1\0", "compiled A2 calibration"),
+                        (clean.replace(self.args.preview_manifest_sha256.encode(), b"f" * 64), "linked A2 preview"),
+                        (clean + b"__t3k_a2_timing", "timing approval")):
+                    binary.write_bytes(invalid)
+                    write(report, dict(stage.read_record(report), artifact_size_bytes=len(invalid)))
+                    self.pin_executables()
+                    dest = self.fixture.root / (fmt + "-" + message)
+                    with self.subTest(fmt=fmt, message=message), patch.object(self.args, "stage", dest):
+                        with self.assertRaisesRegex(ValueError, message):
+                            self.check()
+                        self.assertFalse(dest.exists())
+                binary.write_bytes(clean)
+                write(report, dict(stage.read_record(report), artifact_size_bytes=len(clean)))
+
+    def test_preview_stages_only_the_reviewed_files_in_all_five(self):
+        pins = self.prepare_preview()
+        with self.fixture.successor_sdk_approval():
+            for fmt, record in self.records.items():
+                target = record.parent / "A2Calibration" / next(iter(pins))
+                original = target.read_bytes()
+                target.write_bytes(b"stale")
+                with self.subTest(fmt=fmt), self.assertRaisesRegex(ValueError, "preview record SHA"):
+                    self.check()
+                self.assertFalse(self.args.stage.exists())
+                target.write_bytes(original)
+            self.check()
+        for bundle in gate.BUNDLES:
+            stage.preview_records.check_files(self.args.stage / bundle / "Contents/Resources", pins)
+        self.assertFalse(Path(str(self.args.stage) + ".a2-calibration-receipt.json").exists())
 
     def test_v005_requires_active_a2_provider_and_successful_probe_cache_settings(self):
         valid = ("T3K_REQUIRE_A2_PROVIDER:BOOL=ON", "_t3k_a2_api:INTERNAL=1")
