@@ -189,6 +189,10 @@ void checkMeasuredTimingSelector() {
                                                 shape.rate, shape.host_frames, a2LeadBlocks);
     require(selected && selected.reason == Reason::selected,
             "complete measured timing approval was rejected");
+    const auto lower = selectApprovedTiming(approvals, "record", "digest", "lite",
+                                             shape.rate, shape.host_frames, 3);
+    require(!lower && lower.reason == Reason::unsupported_profile,
+            "Lower preview lead claimed strict timing qualification");
     const auto& timing = selected.timing;
     const std::uint64_t allowance = 7 + i, shortest = 2'000'000 - i * 100'000;
     require(selected.worst_delivery_us == worst[i] && selected.submission_allowance_ns == allowance &&

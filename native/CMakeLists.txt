@@ -60,6 +60,13 @@ if(NOT T3K_BUILD_VERSION MATCHES "^[0-9]+[.][0-9]+[.][0-9]+$")
     message(FATAL_ERROR "T3K_BUILD_VERSION must have three numeric components")
 endif()
 set(_plugin_version "${T3K_BUILD_VERSION}")
+set(T3K_PREVIEW_TEST_COMMIT "" CACHE STRING "Private preview test label commit; empty in release builds")
+string(LENGTH "${T3K_PREVIEW_TEST_COMMIT}" _preview_commit_length)
+if(NOT T3K_PREVIEW_TEST_COMMIT STREQUAL "" AND
+   (NOT T3K_PREVIEW_TEST_COMMIT MATCHES "^[a-f0-9]+$" OR
+    _preview_commit_length LESS 7 OR _preview_commit_length GREATER 64))
+    message(FATAL_ERROR "T3K_PREVIEW_TEST_COMMIT must be 7 to 64 lowercase hex digits")
+endif()
 
 if(T3K_PROCESSOR_ONLY)
     add_library(Tone3000Native_Core STATIC src/Processor.cpp src/PitchStage.cpp)
@@ -116,7 +123,8 @@ else()
             endif()
             target_link_libraries(tone3000-capture-main PRIVATE tone3000-controls Tone3000Native_Core Pulp::host)
             target_compile_features(tone3000-capture-main PRIVATE cxx_std_23)
-            target_compile_definitions(tone3000-capture-main PRIVATE PULP_PLUGIN_VERSION="${_plugin_version}")
+            target_compile_definitions(tone3000-capture-main PRIVATE
+                PULP_PLUGIN_VERSION="${_plugin_version}" T3K_TEST_CATALOG_GENERATION=1)
         endif()
         set(T3K_CATALOG_CLIENT_ID "$ENV{T3K_CATALOG_CLIENT_ID}" CACHE STRING "Public TONE3000 OAuth client identifier")
         if(NOT T3K_CATALOG_CLIENT_ID MATCHES "^[A-Za-z0-9._~-]*$")
@@ -132,6 +140,10 @@ else()
         set(_capture "$<STREQUAL:$<TARGET_PROPERTY:NAME>,tone3000-capture-main>")
         target_compile_definitions(tone3000-controls INTERFACE
             T3K_CATALOG_CLIENT_ID="$<IF:${_capture},offline-test,${T3K_CATALOG_CLIENT_ID}>")
+        if(NOT T3K_PREVIEW_TEST_COMMIT STREQUAL "")
+            target_compile_definitions(tone3000-controls INTERFACE
+                "T3K_PREVIEW_TEST_COMMIT=\"${T3K_PREVIEW_TEST_COMMIT}\"")
+        endif()
         if(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
             target_link_libraries(tone3000-controls INTERFACE "-framework Security")
 
@@ -247,6 +259,10 @@ if((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID) AND CMAKE_SYSTEM_PROCESSOR MA
         "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang>:-fsigned-char>")
 endif()
 target_link_libraries(Tone3000Native_Core PUBLIC "$<LINK_LIBRARY:WHOLE_ARCHIVE,Tone3000Nam>" Pulp::gpu-audio)
+option(T3K_TEST_A2_PREVIEW_AUDIT "Count A2 record reads in the private callback probe test" OFF)
+if(T3K_TEST_A2_PREVIEW_AUDIT)
+    target_compile_definitions(Tone3000Native_Core PUBLIC T3K_TEST_A2_PREVIEW_AUDIT=1)
+endif()
 include(cmake/A2Provider.cmake)
 t3k_check_a2_provider(Tone3000Native_Core)
 if(T3K_REQUIRE_A2_PROVIDER AND NOT T3K_A2_PROVIDER_API_AVAILABLE)
@@ -258,11 +274,29 @@ if(DEFINED PULP_GPU_AUDIO_HAS_DAWN_SHARED_IO AND NOT PULP_GPU_AUDIO_HAS_DAWN_SHA
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    include(cmake/A2PreviewResources.cmake)
+    if("${T3K_A2_PREVIEW_MANIFEST}" STREQUAL "" AND
+       (NOT "${T3K_A2_PREVIEW_MANIFEST_SHA256}" STREQUAL "" OR
+        NOT "${T3K_A2_PREVIEW_PROVIDER_BUILD}" STREQUAL ""))
+        message(FATAL_ERROR "Preview A2 inputs require a manifest, SHA-256 and provider build")
+    endif()
+    if(NOT "${T3K_A2_PREVIEW_MANIFEST}" STREQUAL "" AND
+       (NOT "${T3K_A2_CALIBRATION_MANIFEST}" STREQUAL "" OR
+        NOT "${T3K_A2_CALIBRATION_MANIFEST_SHA256}" STREQUAL "" OR
+        NOT "${T3K_A2_CALIBRATION_PROVIDER_BUILD}" STREQUAL "" OR
+        NOT "${T3K_A2_TIMING_MANIFEST}" STREQUAL "" OR
+        NOT "${T3K_A2_TIMING_MANIFEST_SHA256}" STREQUAL ""))
+        message(FATAL_ERROR "Preview and qualified A2 resources need separate builds")
+    endif()
     include(cmake/A2CalibrationResources.cmake)
     if(NOT T3K_FORMAT_TEST_ONLY)
         t3k_add_a2_admission_renderer(Tone3000Native tools/render-model.cpp "${_plugin_version}")
     endif()
-    t3k_add_a2_calibration_resources(Tone3000Native)
+    if(NOT "${T3K_A2_PREVIEW_MANIFEST}" STREQUAL "")
+        t3k_add_a2_preview_resources(Tone3000Native)
+    else()
+        t3k_add_a2_calibration_resources(Tone3000Native)
+    endif()
 endif()
 
 if(APPLE AND NOT T3K_PROCESSOR_ONLY AND NOT T3K_FORMAT_TEST_ONLY)

@@ -38,6 +38,8 @@ namespace {
 using Bytes = std::vector<std::uint8_t>;
 using t3k::Processor;
 constexpr int delay = (t3k::a2::providerConfig.lead + 1) * t3k::GpuNam::blockSize;
+static_assert(t3k::gpuLeadBlocks(false, t3k::GpuDelayChoice::lower) == 2);
+static_assert(t3k::gpuLeadBlocks(true, t3k::GpuDelayChoice::lower) == 5);
 
 void check(bool ok, const char* detail) {
   if (!ok) throw std::runtime_error(detail);
@@ -114,6 +116,7 @@ struct Slots {
   bool noRecord = false, failStart = false, refuse128 = false;
   std::function<void()> beforeFailedStart, duringStart, duringMeasure;
   bool simulateNext = false, simulateAll = false;
+  unsigned consentOn = 0, consentOff = 0, lead3 = 0, lead5 = 0;
 } slots;
 
 void Stream::finishedTeardown() noexcept {
@@ -175,6 +178,23 @@ struct NamStageTestAccess {
     return p;
   }
   static bool isolated(const Processor& p) { return p.preferencesPath_.empty(); }
+  static void checkRigLatencyPublication() {
+    auto p = fixedProcessor();
+    struct Observation { unsigned calls = 0; bool matched = false; } observation;
+    p->latency_.store(777, std::memory_order_relaxed);
+    p->testRigPublishContext_ = &observation;
+    p->testAfterRigPublish_ = [](Processor* processor, void* context) {
+      auto& seen = *static_cast<Observation*>(context);
+      ++seen.calls;
+      seen.matched = processor->published_.load() == processor->rig_.get() &&
+          processor->latency_samples() == 0;
+    };
+    p->exchangeRig(std::make_unique<Processor::Rig>());
+    p->testAfterRigPublish_ = nullptr;
+    p->testRigPublishContext_ = nullptr;
+    check(observation.calls == 1 && observation.matched && p->latency_samples() == 0,
+          "Replacement rig became visible before its host latency was updated");
+  }
   static void checkMeterPeaks() {
     auto p = fixedProcessor();
     const auto write = [&](float x) {
@@ -325,6 +345,7 @@ struct NamStageTestAccess {
           [&] { return !p.observationPending_; }), "Observation worker did not finish");
   }
   static const NAM_SAMPLE* output(const NamStage& stage) { return stage.output_.data(); }
+  static nam::DSP& cpu(NamStage& stage) { return *stage.model_; }
   // The old transport borrows the old DSP until its worker has joined.
   // Observe identity, without dereferencing a potentially retired object.
   static void checkMoveOrder(const Bytes& bytes) {
@@ -465,7 +486,10 @@ struct NamStageTestAccess {
 
 std::unique_ptr<GpuNam> a2::Host::prepare(double rate, int frames, float, nam::DSP& cpu,
                                           std::span<const uint8_t> bytes, A2RuntimeConfig config,
-                                          NamShadowObserver*) {
+                                          NamShadowObserver*, bool explicitPreviewOptIn) {
+  ++(explicitPreviewOptIn ? slots.consentOn : slots.consentOff);
+  if (config.lead == 3) ++slots.lead3;
+  if (config.lead == 5) ++slots.lead5;
   const auto prepared = prepareCallbackTiming(rate, frames, cpu.GetExpectedSampleRate());
   schedule_ = CallbackSchedule(prepared);
   check(status_.tier && prepared && config.valid(), "Invalid fixture preparation");
@@ -550,6 +574,13 @@ void checkParallelPdc(const Bytes& bytes) {
                   stage.latencySamples() == delay, "Incorrect A2 stage delay or tier");
             check(p.gpuStatus().latencySamples == added && p.latency_samples() == conversion + added,
                   "A2 GPU status or host compensation disagrees with the active lead");
+            const auto strictState = p.serialize_plugin_state();
+            check(!p.setGpuDelayChoice(false, t3k::GpuDelayChoice::lower) &&
+                  !p.setGpuDelayChoice(true, t3k::GpuDelayChoice::lower) &&
+                  p.serialize_plugin_state() == strictState &&
+                  p.gpuDelayState().a1 == t3k::GpuDelayChoice::safer &&
+                  p.gpuDelayState().a2 == t3k::GpuDelayChoice::safer,
+                  "Strict delay choice changed the state or lead");
             p.setGpuRequested(false);
             check(p.gpuStatus().latencySamples == 0 && p.latency_samples() == conversion,
                   "Switching to CPU retained A2 compensation");
@@ -561,6 +592,29 @@ void checkParallelPdc(const Bytes& bytes) {
       }
     }
   }
+}
+
+void checkConsentAndLeads(const Bytes& bytes) {
+  check(slots.live == 0, "Consent fixture began with a live transport");
+  t3k::NamStage cpu;
+  cpu.load(bytes);
+  const auto beforeOn = slots.consentOn, beforeOff = slots.consentOff;
+  const auto before3 = slots.lead3, before5 = slots.lead5;
+  for (const unsigned lead : {3u, 5u})
+    for (const bool consent : {false, true}) {
+      t3k::a2::Host host;
+      host.select(t3k::a2::SelectedTier{t3k::A2Model::Kind::Lite, 0});
+      auto config = t3k::a2::providerConfig;
+      config.lead = lead;
+      auto node = host.prepare(48000, 64, 0.0f, Access::cpu(cpu), bytes, config, nullptr, consent);
+      check(node && node->latencySamples() == static_cast<int>((lead + 1) * t3k::GpuNam::blockSize),
+            "Consent/lead fixture produced the wrong transport latency");
+      node.reset();
+      check(slots.live == 0, "Consent/lead fixture leaked a transport");
+    }
+  check(slots.consentOn == beforeOn + 2 && slots.consentOff == beforeOff + 2 &&
+        slots.lead3 == before3 + 2 && slots.lead5 == before5 + 2,
+        "The test double did not exercise both consent states and both leads");
 }
 
 void tier(Processor& p, bool high) {
@@ -3897,25 +3951,29 @@ void checkFailures(const Bytes& bytes) {
 int main(int argc, char** argv) {
   try {
     check(argc == 2 || argc == 3,
-          "Supply a new preset path and optionally capture, pdc, held, history, loss, toggle, tier, preset, preset-reserve, control-history, mix-preset, eq-history, concurrent, process-clock, observed, idle-resume, stale-tier, fifth, history-reserve, history-cpu, fifth-undo, fifth-preset, fifth-guard, refused-preset or ineligible");
+          "Supply a new preset path and optionally capture, pdc, held, history, loss, toggle, tier, preset, preset-reserve, control-history, mix-preset, eq-history, concurrent, process-clock, observed, publication, idle-resume, stale-tier, fifth, history-reserve, history-cpu, fifth-undo, fifth-preset, fifth-guard, refused-preset or ineligible");
     const std::string_view which = argc == 3 ? argv[2] : "";
     check(which.empty() || which == "capture" || which == "pdc" || which == "held" || which == "history" || which == "loss" || which == "toggle" ||
           which == "tier" || which == "preset" || which == "preset-reserve" ||
           which == "control-history" || which == "mix-preset" || which == "eq-history" ||
           which == "concurrent" || which == "process-clock" ||
-          which == "observed" || which == "idle-resume" || which == "stale-tier" || which == "fifth" ||
+          which == "observed" || which == "publication" || which == "idle-resume" || which == "stale-tier" || which == "fifth" ||
           which == "history-reserve" || which == "history-cpu" ||
           which == "fifth-undo" || which == "fifth-preset" || which == "fifth-guard" ||
           which == "refused-preset" || which == "ineligible",
           "Unknown handoff case");
     const auto bytes = t3k::fixtures::a2SignalBytes();
     const auto history = t3k::fixtures::a2HistoryBytes();
+    if (which == "publication") Access::checkRigLatencyPublication();
     if (which.empty() || which == "capture") {
       checkA2Capture(bytes);
       checkA2CaptureActivation(bytes);
       checkA2CaptureOversize(bytes);
     }
-    if (which.empty() || which == "pdc") checkParallelPdc(bytes);
+    if (which.empty() || which == "pdc") {
+      checkParallelPdc(bytes);
+      checkConsentAndLeads(bytes);
+    }
     if (which.empty() || which == "tier") {
       checkPlaying(bytes, 4, 0);
       checkPlaying(bytes, 2, 0);
@@ -3940,6 +3998,7 @@ int main(int argc, char** argv) {
       checkObservedRetry(bytes, true);
       checkObservedOptInRace(bytes);
       Access::checkObservedPublication();
+      Access::checkRigLatencyPublication();
       Access::checkMeterPeaks();
       checkObservedIdle(bytes);
     }

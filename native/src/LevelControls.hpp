@@ -408,8 +408,23 @@ public:
         [this](bool show) {
           showGate_ = show;
           updateGateVisibility();
-        }, PULP_PLUGIN_VERSION, [this] { showAbout(true); },
-        [this](bool show) { main_->setInfoBarVisible(show); });
+        },
+#if defined(T3K_PREVIEW_TEST_COMMIT)
+        "0.0.5 preview test " T3K_PREVIEW_TEST_COMMIT,
+#else
+        PULP_PLUGIN_VERSION,
+#endif
+        [this] { showAbout(true); },
+        [this](bool show) { main_->setInfoBarVisible(show); },
+        [this] { return processor_.gpuDelayState(); },
+        [this](bool a2, GpuDelayChoice choice) {
+          processor_.setGpuDelayChoice(a2, choice);
+          updateMainGpuStatus(processor_.gpuStatus());
+        },
+        [this] {
+          processor_.resetGpuDelayToSafe();
+          updateMainGpuStatus(processor_.gpuStatus());
+        });
     settings_ = settings.get();
     updatePitchVisibility();
     settings_->set_visible(false);
@@ -519,10 +534,14 @@ public:
         requestBlockInfo();
     }
     if (afterRestore_ && !catalogAuth_.refreshing()) std::exchange(afterRestore_, {})();
-    if (pendingCatalogTone_ && (catalogAuth_.signedIn() || !catalogAuth_.refreshing())) {
-      const auto tone = std::exchange(pendingCatalogTone_, {});
-      downloadCatalogModel(*tone);
-    }
+    resumePendingCatalogTone();
+    if (finishCatalogDownload()) return;
+    if (!catalogResult_ || !catalogJob_.is_finished()) return;
+    applyCatalogResult(std::exchange(catalogResult_, {}));
+  }
+
+private:
+  bool finishCatalogDownload() {
     if (catalogDownload_ && catalogJob_.is_finished()) {
       auto download = std::exchange(catalogDownload_, {});
       setCatalogPicking({});
@@ -530,7 +549,7 @@ public:
       if (!download->asset.error.empty()) {
         catalogStatus_->set_visible(true);
         catalogStatus_->set_text(download->asset.error);
-        return;
+        return true;
       }
       try {
         const auto& tone = download->tone;
@@ -539,7 +558,8 @@ public:
                                     {tone.title, download->model.title, tone.artwork, tone.id,
                                      download->model.id, 1, download->hasOtherModels, tone.gear,
                                      download->model.modelPosition, download->model.modelCount > 0
-                                         ? download->model.modelCount : tone.modelCount});
+                                         ? download->model.modelCount : tone.modelCount},
+                                    download->restoreGeneration);
         shareToneId_ = tone.id;
         shareToneUrl_ = tone.url;
         const bool replaced = catalogReplace_.has_value();
@@ -555,16 +575,17 @@ public:
         status_->set_text(replaced ? "Catalog asset replaced" :
                           download->append ? "Catalog asset appended" : "Catalog asset loaded");
       } catch (const std::exception& error) {
-        catalogStatus_->set_visible(true);
-        catalogStatus_->set_text(error.what());
+        if (staleCatalogReplacement()) {
+          showStaleCatalogRequest();
+        } else {
+          catalogStatus_->set_visible(true);
+          catalogStatus_->set_text(error.what());
+        }
       }
-      return;
+      return true;
     }
-    if (!catalogResult_ || !catalogJob_.is_finished()) return;
-    applyCatalogResult(std::exchange(catalogResult_, {}));
+    return false;
   }
-
-private:
   void applyCatalogResult(std::shared_ptr<CatalogResult> result) {
     if (result->needsSignIn) refreshCatalogAuth();
     vellum::view::View* gridRow = nullptr;
@@ -585,6 +606,7 @@ private:
           // the user has to sign in.
           if constexpr (!CatalogSignIn::clientId.empty()) {
             pendingCatalogTone_ = tone;
+            pendingCatalogToneGeneration_ = processor_.restoreGeneration();
           } else {
             catalogStatus_->set_visible(true);
             catalogStatus_->set_text("Sign-in is unavailable in this build");
@@ -1161,23 +1183,55 @@ private:
     CatalogAsset asset;
     bool hasOtherModels = false;
     bool append = false;
+    uint64_t restoreGeneration = 0;
   };
 
   void setCatalogPicking(std::optional<int> id) {
     for (auto* card : catalogCards_) card->setPicking(id);
   }
 
-  void downloadCatalogModel(const CatalogTone& tone) {
+  void resumePendingCatalogTone() {
+    if (!pendingCatalogTone_ || (!catalogAuth_.signedIn() && catalogAuth_.refreshing())) return;
+    const auto tone = std::exchange(pendingCatalogTone_, {});
+    downloadCatalogModel(*tone, pendingCatalogToneGeneration_);
+  }
+
+  bool staleCatalogReplacement() const {
+    if (!catalogReplace_) return false;
+    const auto identity = catalogReplace_->identity.lock();
+    const auto current = processor_.catalogReplaceTarget(catalogReplace_->index);
+    return !identity || !current || current->identity.lock() != identity ||
+        current->restoreGeneration != catalogReplace_->restoreGeneration;
+  }
+
+  void showStaleCatalogRequest() {
+    if (staleCatalogReplacement()) {
+      closeCatalog();
+      constexpr auto message = "The session changed. Reopen the catalog to replace a block.";
+      status_->set_text(message);
+      showMainNotice(message);
+      return;
+    }
+    catalogStatus_->set_visible(true);
+    catalogStatus_->set_text("The session changed. Select the catalog item again.");
+  }
+
+  void downloadCatalogModel(const CatalogTone& tone, uint64_t requestGeneration) {
+    if (staleCatalogReplacement() || requestGeneration != processor_.restoreGeneration()) {
+      showStaleCatalogRequest();
+      return;
+    }
     if (catalogDownload_) return;
     refreshCatalogAuth(CatalogActivity::catalogAction);
     if (!catalogAuth_.signedIn()) {
-      queueCatalogToneForSignIn(tone);
+      queueCatalogToneForSignIn(tone, requestGeneration);
       return;
     }
     cancelCatalogRequest();
     auto download = std::make_shared<CatalogDownload>();
     download->tone = tone;
     download->append = catalogPurpose_ == CatalogPurpose::append;
+    download->restoreGeneration = requestGeneration;
     catalogStatus_->set_visible(false);
     setCatalogPicking(tone.id);
     catalogDownload_ = download;
@@ -1202,7 +1256,8 @@ private:
     });
   }
 
-  void queueCatalogToneForSignIn(const CatalogTone& tone) {
+  void queueCatalogToneForSignIn(const CatalogTone& tone,
+                                 std::optional<uint64_t> requestGeneration = {}) {
     if (catalogAuth_.hasAccount() && !catalogAuth_.refreshing()) {
       // A retained account that could not be restored must be repaired or
       // signed out explicitly. Do not keep retrying a catalog card every idle
@@ -1215,6 +1270,7 @@ private:
     // Without this assignment a failed saved-account restore consumes the
     // pending tone before the device-code flow can finish.
     pendingCatalogTone_ = tone;
+    pendingCatalogToneGeneration_ = requestGeneration.value_or(processor_.restoreGeneration());
     if (!catalogAuth_.refreshing() && (!signIn_ || !signIn_->visible())) beginCatalogSignIn();
   }
 
@@ -1296,23 +1352,37 @@ private:
     }
   }
 
-  CatalogTone selectedTone(const Processor::BlockNames& names) const {
+  CatalogTone selectedTone(const Processor::BlockNames& names, bool isModel) const {
     return {.title = names.tone,
             .url = names.toneId == shareToneId_ ? shareToneUrl_ : std::string{},
             .id = names.toneId,
-            .format = processor_.blockIsModel(selected_) ? "nam" : "ir",
+            .format = isModel ? "nam" : "ir",
             .gear = names.gear, .artwork = names.artwork, .modelCount = names.modelCount};
   }
 
-  // `action` runs again after a restore, if the same tone is still selected.
-  bool canChangeCatalogModel(std::function<void()> action) {
+  // Resume after saved-account lookup only while the host/preset state that
+  // requested this action is still current.
+  void deferCatalogModelAction(std::function<void()> action, uint64_t requestGeneration) {
+    afterRestore_ = [this, action = std::move(action), block = selected_,
+                     tone = processor_.blockNames(selected_).toneId, requestGeneration] {
+      if (processor_.restoreGeneration() == requestGeneration && main_->visible() &&
+          selected_ == block && processor_.blockNames(selected_).toneId == tone) {
+#if defined(T3K_TEST_CATALOG_GENERATION) && T3K_TEST_CATALOG_GENERATION
+        if (deferredAfterGenerationCheckForTest_) std::exchange(deferredAfterGenerationCheckForTest_, {})();
+#endif
+        action();
+      }
+    };
+  }
+
+  bool canChangeCatalogModel(std::function<void()> action, uint64_t requestGeneration) {
+#if defined(T3K_TEST_CATALOG_GENERATION) && T3K_TEST_CATALOG_GENERATION
+    if (completeCatalogStepForTest_) return true;
+#endif
     refreshCatalogAuth(CatalogActivity::catalogAction);
     if (catalogAuth_.signedIn()) return true;
     if (catalogAuth_.refreshing()) {
-      afterRestore_ = [this, action = std::move(action), block = selected_,
-                       tone = processor_.blockNames(selected_).toneId] {
-        if (main_->visible() && selected_ == block && processor_.blockNames(selected_).toneId == tone) action();
-      };
+      deferCatalogModelAction(std::move(action), requestGeneration);
       return false;
     }
     showMainNotice(catalogAuth_.hasAccount() ? savedSignInUnreadable : "Sign in to switch catalog models");
@@ -1322,21 +1392,24 @@ private:
   struct PendingModelPicker {
     Processor::CatalogReplaceTarget target;
     Processor::BlockNames names;
+    bool isModel = false;
     CatalogResult result;
   };
 
-  void chooseCatalogModel() {
+  void chooseCatalogModel(std::optional<Processor::CatalogSelection> request = {}) {
     if (modelStep_) return;
-    const auto names = processor_.blockNames(selected_);
-    const auto target = processor_.catalogReplaceTarget(selected_);
-    if (!target || names.toneId <= 0 ||
-        !canChangeCatalogModel([this] { chooseCatalogModel(); })) return;
+    const auto selection = request ? std::move(request) : processor_.catalogSelection(selected_);
+    if (!selection || selected_ != selection->target.index || selection->names.toneId <= 0 ||
+        !canChangeCatalogModel([this, selection] { chooseCatalogModel(selection); },
+                               selection->target.restoreGeneration)) return;
     modelPickerJob_.cancel();
-    auto pending = std::make_shared<PendingModelPicker>(PendingModelPicker{*target, names, {}});
+    auto pending = std::make_shared<PendingModelPicker>(
+        PendingModelPicker{selection->target, selection->names, selection->isModel, {}});
     modelPickerRequest_ = pending;
     main_->openModelPicker([this, pending](int id) { pickCatalogModel(*pending, id); });
     modelPickerJob_ = catalogJobs().submit({.name = "TONE3000 list block captures"},
-        [pending, tone = selectedTone(names), session = catalogAuth_.session()](auto& job) {
+        [pending, tone = selectedTone(selection->names, selection->isModel),
+         session = catalogAuth_.session()](auto& job) {
       try {
         pending->result = collectCatalogModelPages([&](int page) {
           if (job.is_cancelled()) return CatalogResult{.error = "Could not load models"};
@@ -1383,11 +1456,12 @@ private:
 
   void pickCatalogModel(const PendingModelPicker& picker, int id) {
     if (modelStep_ || id == picker.names.modelId || selected_ != picker.target.index ||
-        !canChangeCatalogModel([this, picker, id] { pickCatalogModel(picker, id); })) return;
+        !canChangeCatalogModel([this, picker, id] { pickCatalogModel(picker, id); },
+                               picker.target.restoreGeneration)) return;
     const auto option = std::ranges::find(picker.result.tones, id, &CatalogTone::id);
     if (option == picker.result.tones.end()) return;
     auto result = std::make_shared<PendingModelStep>(
-        PendingModelStep{picker.target, picker.names, {}, processor_.blockIsModel(selected_)});
+        PendingModelStep{picker.target, picker.names, {}, picker.isModel});
     result->names.model = option->title;
     result->names.modelId = option->id;
     result->names.modelPosition = option->modelPosition;
@@ -1409,15 +1483,22 @@ private:
     showMainNotice("Downloading model…");
   }
 
-  void stepCatalogModel(int direction) {
+  void stepCatalogModel(int direction, std::optional<Processor::CatalogSelection> request = {}) {
     if (modelStep_) return;
-    const auto names = processor_.blockNames(selected_);
-    const auto target = processor_.catalogReplaceTarget(selected_);
-    if (!target || names.toneId <= 0 || names.modelId <= 0 ||
-        !canChangeCatalogModel([this, direction] { stepCatalogModel(direction); })) return;
-    auto tone = selectedTone(names);
+    const auto selection = request ? std::move(request) : processor_.catalogSelection(selected_);
+    if (!selection || selected_ != selection->target.index ||
+        selection->names.toneId <= 0 || selection->names.modelId <= 0 ||
+        !canChangeCatalogModel([this, direction, selection] { stepCatalogModel(direction, selection); },
+                               selection->target.restoreGeneration)) return;
+    auto tone = selectedTone(selection->names, selection->isModel);
     modelStep_ = std::make_shared<PendingModelStep>(
-        PendingModelStep{*target, names, {}, tone.format == "nam"});
+        PendingModelStep{selection->target, selection->names, {}, selection->isModel});
+#if defined(T3K_TEST_CATALOG_GENERATION) && T3K_TEST_CATALOG_GENERATION
+    if (completeCatalogStepForTest_) {
+      completeCatalogStepForTest_();
+      return;
+    }
+#endif
     modelStepJob_ = catalogJobs().submit({.name = "TONE3000 switch model"},
         [result = modelStep_, tone = std::move(tone), direction,
          session = catalogAuth_.session()](auto& job) {
@@ -1481,7 +1562,8 @@ private:
     try {
       if (!result->asset.error.empty()) throw std::runtime_error(result->asset.error);
       processor_.loadCatalogAsset(std::move(result->asset.bytes), result->isModel,
-                                  false, result->target, std::move(result->names));
+                                  false, result->target, std::move(result->names),
+                                  result->target.restoreGeneration);
       showMainNotice("Model loaded");
     } catch (const std::exception& error) {
       showMainNotice(error.what());
@@ -1610,18 +1692,35 @@ private:
     if (reason == "host_cell_not_measured") return "A2 GPU unavailable at this rate or buffer size";
     if (reason == "waiting_host_shape") return "A2 GPU waiting for a steady buffer size";
     if (reason == "no_record") return "A2 GPU unavailable on this Mac";
+    if (reason == "preview_full_not_measured") return "A2 Full GPU not measured on this Mac";
     if (reason == "no_timing_approval") return "A2 GPU timing unavailable";
     if (reason == "wrong_model_or_slots") return "A2 GPU unavailable for this model or setup";
     return {};
   }
 
   void updateMainGpuStatus(const Processor::GpuStatus& status) {
+    if (settings_ && settings_->visible()) settings_->refreshGpuDelayState();
     gpu_->set_on(status.requested);
-    gpu_->set_enabled(status.available || status.requested);
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+    // A failed preview A2 cell still needs an operable toggle: the user can
+    // request GPU, hear the CPU path, and read the refusal in the status line.
+    const bool selectable = status.available || status.requested || status.cpuStages || status.gpuStages;
+    const bool faceplateSelectable = selectable;
+#else
+    const bool selectable = status.available || status.requested;
+    const bool faceplateSelectable = status.available;
+#endif
+    gpu_->set_enabled(selectable);
     // Availability can come from an A1 sibling even when A2 was refused.
     std::string_view action = "GPU audio unavailable";
-    if (status.available) {
-      if (!status.a2Refusal.empty() || status.problemModel == GpuEligibility::A2)
+    if (previewGpuStatusText && status.pendingGpuSwitch) {
+      action = "GPU switch applies at next host prepare";
+    } else if (status.available) {
+      if (previewGpuStatusText && !status.requested && status.previewA2Measured &&
+          status.a2Refusal.empty() && !status.gpuStages &&
+          status.gpuEligibleStages == status.a2LiteStages + status.a2FullStages)
+        action = "Try experimental A2 GPU";
+      else if (!status.a2Refusal.empty() || status.problemModel == GpuEligibility::A2)
         action = "Use GPU for eligible models";
       else if (status.a2LiteStages || status.a2FullStages)
         action = "Use GPU audio · A2 eligible for this setup";
@@ -1633,20 +1732,20 @@ private:
     // A passive eligibility check is not a playback warning. Keep its reason
     // on the unavailable GPU control and in Audio Stats. Never hide a stop,
     // dropout, host override, or a fallback from a saved GPU preference.
-    if (!status.gpuStages && !status.dropoutBlocks &&
+    if (!status.gpuStages && !status.dropoutBlocks && !status.pendingGpuSwitch &&
         status.problemModel == GpuEligibility::A2 &&
         status.problem == explainA2Gpu(status.a2Refusal).detail) {
       const auto hint = passiveA2Hint(status.a2Refusal);
       if (!hint.empty()) {
         if (!status.available) action = hint;
         if (!status.requested) {
-          main_->setGpuPreference(false, "CPU audio · A2", "CPU audio · A2", status.available, action);
+          main_->setGpuPreference(false, "CPU audio · A2", "CPU audio · A2", faceplateSelectable, action);
           return;
         }
       }
     }
     main_->setGpuPreference(status.requested, describeGpuStatus(status),
-                            describeGpuStatus(status, GpuStatusDetail::Summary), status.available, action);
+                            describeGpuStatus(status, GpuStatusDetail::Summary), faceplateSelectable, action);
   }
 
   void showGpuStatus() {
@@ -2014,12 +2113,17 @@ private:
   bool awaitingBlockInfoSignIn_ = false;
   std::function<void()> afterRestore_;
   std::optional<CatalogTone> pendingCatalogTone_;
+  uint64_t pendingCatalogToneGeneration_ = 0;
   std::shared_ptr<CatalogDownload> catalogDownload_;
   CatalogPurpose catalogPurpose_ = CatalogPurpose::browse;
   std::optional<Processor::CatalogReplaceTarget> catalogReplace_;
   std::shared_ptr<PendingModelPicker> modelPickerRequest_;
   pulp::runtime::BackgroundJobHandle modelPickerJob_;
   std::shared_ptr<PendingModelStep> modelStep_;
+#if defined(T3K_TEST_CATALOG_GENERATION) && T3K_TEST_CATALOG_GENERATION
+  std::function<void()> deferredAfterGenerationCheckForTest_;
+  std::function<void()> completeCatalogStepForTest_;
+#endif
   pulp::runtime::BackgroundJobHandle modelStepJob_;
   std::shared_ptr<CatalogToneInfo> pendingBlockInfo_;
   pulp::runtime::BackgroundJobHandle blockInfoJob_;

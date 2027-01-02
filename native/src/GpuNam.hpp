@@ -397,7 +397,8 @@ private:
   static std::unique_ptr<GpuNam> create(std::span<const uint8_t> bytes, nam::DSP& cpu,
                                         std::string_view& problem,
                                         ShadowPolicy shadowPolicy, bool runTransportWorker,
-                                        NamShadowObserver* observer, bool preserveGpuDelay
+                                        NamShadowObserver* observer, bool preserveGpuDelay,
+                                        uint32_t leadBlocks = lead
 #if T3K_HAS_A2_PROVIDER_API
                                         , A2Worker::Policy workerPolicy = A2Worker::setTimeConstraint
 #endif
@@ -408,7 +409,7 @@ private:
     if (model.eligibility != GpuEligibility::Eligible) return {};
 
     if (preserveGpuDelay) {
-      auto delayed = delayedCpu(bytes, lead, 0, observer, false);
+      auto delayed = delayedCpu(bytes, leadBlocks, 0, observer, false);
       if (!delayed) problem = "CPU reserve preparation failed";
       return delayed;
     }
@@ -451,7 +452,7 @@ private:
     setup.family = NeuralFamily::WaveNet;
     setup.model = std::move(modelResult.model);
     setup.channels = 1;
-    setup.lead_blocks = lead;
+    setup.lead_blocks = leadBlocks;
     setup.capacity = capacity;
     setup.max_inflight = 4;
     setup.prewarm_blocks = (std::max(0, cpu.GetPrewarmSamples()) + quantum - 1) / quantum;
@@ -486,10 +487,10 @@ private:
 #if T3K_HAS_A2_PROVIDER_API
     // A test that drives the transport itself passes false.
     const bool started = runTransportWorker
-        ? gpu->startOwnTransport(lead, capacity, workerPolicy)
-        : gpu->startTransport(lead, capacity, false);
+        ? gpu->startOwnTransport(leadBlocks, capacity, workerPolicy)
+        : gpu->startTransport(leadBlocks, capacity, false);
 #else
-    const bool started = gpu->startTransport(lead, capacity, runTransportWorker);
+    const bool started = gpu->startTransport(leadBlocks, capacity, runTransportWorker);
 #endif
     if (!started) {
       problem = "GPU audio transport preparation failed";
@@ -634,6 +635,7 @@ public:
                     GpuRigProtection& protection,
                     NamBlockTiming timing = {}) noexcept {
     auto& delay = *delay_->history;
+    bool playedProtectedWetTail = false;
     // Only here can we know whether any reader played the interim rig.
     // An immediate retry with no prior audio needs only normal priming.
     if (path_ == Path::Handoff && delay.padding == delay.dry.size()) {
@@ -650,7 +652,10 @@ public:
     for (std::size_t offset = 0; offset < frames;) {
       const auto count = std::min(quantum - delay.position, frames - offset);
       auto* slot = delay.inputs[delay.write].data() + delay.position;
-      if (usingReserve() || (path_ == Path::Handoff && !delay.padding)) {
+      const bool reserveOutput = usingReserve() || (path_ == Path::Handoff && !delay.padding);
+      playedProtectedWetTail |= a2_ && queuedWetTail(path_,
+          a2Protected_.load(std::memory_order_relaxed), reserveOutput);
+      if (reserveOutput) {
         if (!renderReserve(slot, output + offset, count)) {
           std::fill_n(output + offset, count, 0.0f);
           if (!dropout_) protection.dropouts.fetch_add(1, std::memory_order_relaxed);
@@ -684,6 +689,11 @@ public:
     if (path_ == Path::Protected && !delay.padding && !dropout_ &&
         !reserveRunning_.load(std::memory_order_relaxed))
       reserveRunning_.store(true, std::memory_order_release);
+    // The last warming quantum can switch the next block to the reserve
+    // after this block has already played its queued wet tail. Publish the
+    // played path for UI readers without racing their read against path_.
+    reportedPath_.store(playedProtectedWetTail ? Path::Warming : path_,
+                        std::memory_order_release);
   }
 
   float delayDry(float sample) noexcept {
@@ -765,6 +775,9 @@ private:
   // the last sample, and the next block that arrives fades it out again.
   enum class Bridge { None, In, Hold, Out };
   enum class Path { Priming, Handoff, Live, Warming, Transition, Protected };
+  static bool queuedWetTail(Path path, bool stopped, bool reserveOutput) noexcept {
+    return stopped && !reserveOutput && (path == Path::Live || path == Path::Warming);
+  }
   bool usingReserve() const noexcept { return path_ == Path::Transition || path_ == Path::Protected; }
 
   // Submit the current block's promise before advancing the local cursor.
@@ -1095,6 +1108,8 @@ private:
   std::atomic<bool> deliveryReady_{true};
   Delivery hidden_{};
   Path path_ = Path::Priming;
+  static_assert(std::atomic<Path>::is_always_lock_free);
+  std::atomic<Path> reportedPath_{Path::Priming};
   float transitionStart_ = 0.0f;
   bool dropout_ = false;
   bool reserveOnly_ = false;

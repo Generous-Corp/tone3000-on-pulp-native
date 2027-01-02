@@ -7,6 +7,7 @@
 #include "CabinetStage.hpp"
 #include "ChainRate.hpp"
 #include "EditorPreferences.hpp"
+#include "GpuDelayChoice.hpp"
 #include "NoiseGate.hpp"
 #include "NamStage.hpp"
 #include "MergeStage.hpp"
@@ -196,10 +197,18 @@ public:
   struct CatalogReplaceTarget {
     std::size_t index;
     std::weak_ptr<const void> identity;
+    uint64_t restoreGeneration = 0;
   };
+  struct CatalogSelection {
+    CatalogReplaceTarget target;
+    BlockNames names;
+    bool isModel = false;
+  };
+  std::optional<CatalogSelection> catalogSelection(std::size_t index) const;
   std::optional<CatalogReplaceTarget> catalogReplaceTarget(std::size_t index) const;
   void loadCatalogAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
-                        std::optional<CatalogReplaceTarget> replace = {}, BlockNames names = {});
+                        std::optional<CatalogReplaceTarget> replace = {}, BlockNames names = {},
+                        std::optional<uint64_t> expectedRestoreGeneration = {});
   void clearBlocks();
   bool removeLastBlock();
   bool removeBlock(std::size_t index);
@@ -235,11 +244,13 @@ public:
   bool blockHasStereoIr(std::size_t index) const;
   struct GpuStatus {
     bool requested = false;
+    bool pendingGpuSwitch = false;
     bool available = false;
     int latencySamples = 0;
     std::size_t cpuStages = 0, gpuStages = 0, gpuEligibleStages = 0;
     std::size_t activeGpuStages = 0, primingStages = 0, fallbackStages = 0;
     std::size_t a2LiteStages = 0, a2FullStages = 0, activeA2GpuStages = 0;
+    bool previewA2Measured = false;
     // Prepared A2 stages by the thread that hands their blocks to the GPU.
     std::size_t a2RealtimeWorkers = 0, a2FallbackWorkers = 0;
     std::string_view a2Refusal;
@@ -247,8 +258,15 @@ public:
     // Indexed by rig block, like the renderer's per-stage shadow report.
     std::array<a2::EarlyCallback, maxBlocks> a2EarlyCallbacks{};
     bool mixedDeliveryHistory = false;
+    // A stopped A2 can still play an already queued GPU result while the
+    // CPU reserve warms. These describe the current path, not lifetime counts.
+    bool a2QueuedGpuTail = false, a2CpuReserve = false;
     std::size_t workerShadowStages = 0;
     uint64_t gpuBlocks = 0, fallbackBlocks = 0, completedBlocks = 0;
+    // SDK missed_blocks counts callbacks played without their GPU result,
+    // not calibration deadline misses or all late provider results.
+    uint64_t missedGpuBlocks = 0;
+    double sampleRate = 48000.0;
     uint64_t dropoutBlocks = 0, protectedCpuBlocks = 0;
     pulp::gpu_audio::GpuAudioRecoveryReason recovery{};
     std::string_view problem;
@@ -258,6 +276,10 @@ public:
     // Require both GPU selection and a GPU delivery on the same stage.
     bool gpuActive() const noexcept { return activeGpuStages != 0; }
     bool hasEarlyCallback() const noexcept { return a2Refusal == "early_callback"; }
+    void noteA2Path(const NamStage& stage) noexcept {
+      a2QueuedGpuTail |= stage.a2QueuedGpuTail();
+      a2CpuReserve |= stage.a2CpuReserve();
+    }
 
     // Each stage supplies a static-lifetime refusal. A failed preparation
     // explains more than a CPU-only sibling, regardless of model order.
@@ -274,6 +296,7 @@ public:
     }
 
     void noteA2(const a2::StageStatus& stage, std::size_t index) noexcept {
+      previewA2Measured |= stage.previewMeasured;
       if (stage.tier) {
         if (stage.tier->kind == A2Model::Kind::Lite) ++a2LiteStages;
         else ++a2FullStages;
@@ -318,6 +341,7 @@ public:
       }
       gpuBlocks += delivery.gpu_blocks;
       fallbackBlocks += delivery.cpu_fallback_blocks;
+      missedGpuBlocks += transport.missed_blocks;
       completedBlocks += transport.produced_blocks;
       if (transport.recovery_reason != GpuAudioRecoveryReason::None)
         recovery = transport.recovery_reason;
@@ -347,6 +371,9 @@ public:
   std::unique_ptr<A2Capture> takeA2Capture(bool includePartial = false);
 
   void setGpuRequested(bool requested);
+  bool setGpuDelayChoice(bool a2, GpuDelayChoice choice);
+  void resetGpuDelayToSafe();
+  GpuDelayState gpuDelayState() const;
   // Control/UI idle service for a retry deferred by retired-reader quiescence.
   bool serviceA2Control();
   bool setBlockSettings(std::size_t index, BlockSettings settings,
@@ -998,6 +1025,8 @@ private:
     // GPU support is built in. Only an explicit selection or a saved GPU
     // preference opts in. Preserve tagless projects until the first choice.
     bool gpuRequested = false;
+    GpuDelayChoice a1Delay = GpuDelayChoice::safer;
+    GpuDelayChoice a2Delay = GpuDelayChoice::safer;
     bool legacyCpuState = false;
     int gpuChainSamples = 0;
     bool hasA2Gpu = false;
@@ -1105,9 +1134,11 @@ private:
   void prepareBlock(const Rig& owner, Block& block, bool gpuRequested, const Block* previous = nullptr,
                     bool waitForShape = false);
   void loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
-                 std::optional<CatalogReplaceTarget> replace = {}, BlockNames names = {});
+                 std::optional<CatalogReplaceTarget> replace = {}, BlockNames names = {},
+                 std::optional<uint64_t> expectedRestoreGeneration = {});
   void installBlock(BlockAsset asset, bool append, const std::optional<CatalogReplaceTarget>& replace,
-                    BlockNames names, float initialModelSize = 0.0f);
+                    BlockNames names, float initialModelSize = 0.0f,
+                    std::optional<uint64_t> expectedRestoreGeneration = {});
   struct SavedBlock {
     AssetBytes bytes;
     BlockSettings settings;
@@ -1179,6 +1210,8 @@ private:
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
   void (*testBeforeParkPublish_)(void*) = nullptr;
   void* testParkContext_ = nullptr;
+  void (*testAfterRigPublish_)(Processor*, void*) = nullptr;
+  void* testRigPublishContext_ = nullptr;
   std::atomic<std::uint64_t> testA2CallbackClock_{0}, testA2CallbackStep_{0};
 #endif
   std::atomic<int> tailSamples_{0};
@@ -1192,7 +1225,19 @@ private:
   int rigFrames_ = 128;
   int conversionLatency_ = 0;
   bool rigPrepared_ = false;
+  // Control-only restores invalidate stale editor actions without asking the
+  // audio callback to restart its fade on an unchanged playing stage.
+  uint64_t controlRestoreGeneration_ = 0;
+  // Preview requests are control state until a quiescent host preparation.
+  // The published rig always describes the engine and delay actually playing.
+  std::optional<bool> pendingGpuRequest_;
+  bool pendingGpuLegacyCpuState_ = false;
+  GpuDelayChoice requestedA1Delay_ = GpuDelayChoice::safer;
+  GpuDelayChoice requestedA2Delay_ = GpuDelayChoice::safer;
+  GpuDelayChoice preparedA1Delay_ = GpuDelayChoice::safer;
+  GpuDelayChoice preparedA2Delay_ = GpuDelayChoice::safer;
 #if (defined(T3K_HAS_A2_MEASURED_TIMING_APPROVALS) && T3K_HAS_A2_MEASURED_TIMING_APPROVALS) || \
+    (defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS) || \
     (defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF)
   bool observeHost_ = true;
 #else

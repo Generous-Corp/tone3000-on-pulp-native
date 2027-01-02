@@ -1408,7 +1408,15 @@ void workerText() {
   live.gpuStages = live.activeGpuStages = live.a2RealtimeWorkers = 1;
   live.gpuBlocks = 40;
   live.latencySamples = 768;
-  check(describeGpuStatus(live) == a2LiveStatusLine, "the live A2 status line changed");
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+    constexpr std::string_view a2PreviewLiveStatusLine = "GPU audio · GPU blocks 40 · Fallback 0 · Missed GPU blocks 0 · A2 workers realtime 1 · SDK fallback 0 · +768 samples (16.0 ms)";
+    check(describeGpuStatus(live) == a2PreviewLiveStatusLine, "the preview A2 status line changed");
+    live.previewA2Measured = true;
+    constexpr std::string_view a2MeasuredLiveStatusLine = "GPU audio · experimental A2 GPU; measured on this Mac · GPU blocks 40 · Fallback 0 · Missed GPU blocks 0 · A2 workers realtime 1 · SDK fallback 0 · +768 samples (16.0 ms)";
+    check(describeGpuStatus(live) == a2MeasuredLiveStatusLine, "the measured preview A2 status line changed");
+#else
+    check(describeGpuStatus(live) == a2LiveStatusLine, "the live A2 status line changed");
+#endif
   Processor::GpuStatus status{};
   status.requested = true;
   status.gpuStages = 3;

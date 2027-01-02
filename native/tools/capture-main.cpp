@@ -5,6 +5,7 @@
 #include "A2Fixture.hpp"
 
 #include <pulp/format/headless.hpp>
+#include <pulp/gpu_audio/gpu_audio_program.hpp>
 #include <pulp/runtime/trace_session.hpp>
 
 #include <vellum/canvas/skia_canvas.hpp>
@@ -52,13 +53,24 @@ struct MainScreenTestAccess {
       require(gpu.is_enabled() && !screen.gpuRequested_ && screen.gpuText_ == "CPU audio",
               "eligible A2 did not offer GPU while keeping CPU selected");
       checkAction("Use GPU audio · A2 eligible for this setup");
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+      measured.previewA2Measured = true;
+      update(measured);
+      require(gpu.is_enabled() && screen.gpuText_ == "CPU audio",
+              "A passive preview candidate changed the CPU path or disabled the toggle");
+      checkAction("Try experimental A2 GPU");
+#endif
       measured.available = false;
       measured.problem = "Branched rigs use CPU audio";
       update(measured);
       checkAction("GPU audio unavailable");
     }
     gpu.set_hovered(false);
-    for (auto reason : {"host_cell_not_measured", "no_record", "waiting_host_shape", "no_timing_approval",
+    for (auto reason : {"host_cell_not_measured", "no_record",
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+                        "preview_full_not_measured",
+#endif
+                        "waiting_host_shape", "no_timing_approval",
                         "wrong_model_or_slots", "sdk_unavailable"}) {
       Processor::GpuStatus cpu{.cpuStages = 1};
       cpu.noteA2({.tier = a2::SelectedTier{A2Model::Kind::Lite, 0},
@@ -66,11 +78,20 @@ struct MainScreenTestAccess {
       update(cpu);
       require(screen.gpuText_ == "CPU audio · A2" && screen.gpuSummary_ == screen.gpuText_,
               "CPU selection displayed a GPU qualification warning");
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+      require(gpu.is_enabled() && describeGpuStatus(cpu).find(cpu.problem) != std::string::npos,
+              "A2 refusal disabled the selectable toggle or lost the Audio Stats detail");
+#else
       require(!gpu.is_enabled() && describeGpuStatus(cpu).find(cpu.problem) != std::string::npos,
               "A2 status enabled GPU or lost the Audio Stats detail");
+#endif
       gpu.set_hovered(true);
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+      require(screen.faceplateHint_.starts_with("A2") && gpu.access_label() == screen.faceplateHint_,
+#else
       require(screen.faceplateHint_.starts_with("A2 GPU") && gpu.access_label() == screen.faceplateHint_,
-              "disabled GPU control did not explain A2 availability");
+#endif
+              "GPU control did not explain A2 availability");
       const auto refusal = screen.faceplateHint_;
       checkAction(refusal);
       gpu.set_hovered(false);
@@ -86,16 +107,59 @@ struct MainScreenTestAccess {
               "a passive A2 model disabled an eligible A1 sibling");
       checkAction("Use GPU for eligible models");
       mixed.requested = true;
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+      mixed.latencySamples = 1536;
+#else
       mixed.latencySamples = 768;
+#endif
       mixed.gpuStages = 2;
       mixed.activeGpuStages = mixed.fallbackStages = 1;
       mixed.mixedDeliveryHistory = true;
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+      mixed.previewA2Measured = true;
+      mixed.missedGpuBlocks = 12345;
+#endif
       update(mixed);
+      if (canvas.measure_text(screen.gpuSummary_) > 460)
+        std::cerr << "mixed GPU summary width " << canvas.measure_text(screen.gpuSummary_)
+                  << ": " << screen.gpuSummary_ << '\n';
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+      require(screen.gpuSummary_.starts_with("GPU + CPU fallback") &&
+              canvas.measure_text(screen.gpuSummary_) <= 460, "mixed rig clipped the active engine");
+      require(describeGpuStatus(mixed).find("experimental A2 GPU; measured on this Mac") !=
+                  std::string::npos,
+              "full GPU status lost the measured preview identity");
+      t3k::Processor::GpuStatus missed;
+      missed.requested = true;
+      pulp::gpu_audio::GpuAudioStatus transport;
+      transport.selected_engine = pulp::gpu_audio::GpuAudioEngine::Gpu;
+      transport.missed_blocks = 7;
+      transport.terminal_counts[static_cast<std::size_t>(
+          pulp::gpu_audio::GpuAudioTerminalDisposition::LateRejected)] = 2;
+      t3k::GpuNam::Delivery delivery;
+      delivery.gpu_blocks = 1;
+      missed.addGpuStage(transport, delivery);
+      require(missed.missedGpuBlocks == 7 &&
+                  describeGpuStatus(missed).find("Missed GPU blocks 7") != std::string::npos,
+              "status confused missed GPU results with provider deadline decisions");
+      auto delayCpu = cpu;
+      delayCpu.requested = true;
+      delayCpu.problemModel = GpuEligibility::A2;
+      delayCpu.problem = t3k::explainA2Gpu("preview_delay_unavailable").detail;
+      delayCpu.a2Summary = t3k::explainA2Gpu("preview_delay_unavailable").summary;
+      update(delayCpu);
+      require(screen.gpuSummary_.find("try Safer") != std::string::npos,
+              "narrow GPU status lost the delay fallback action");
+#else
       require(screen.gpuSummary_.starts_with("GPU selected + CPU fallback") &&
               canvas.measure_text(screen.gpuSummary_) <= 460, "mixed rig clipped the active engine");
+#endif
       cpu.requested = true;
       update(cpu);
       checkAction(refusal);
+#if !defined(T3K_HAS_A2_PREVIEW_RECORDS) || !T3K_HAS_A2_PREVIEW_RECORDS
+      require(!gpu.is_enabled(), "strict A2 refusal left the faceplate toggle enabled");
+#endif
       require(screen.gpuText_ == describeGpuStatus(cpu) &&
               screen.gpuSummary_ == "CPU audio · GPU preferred · " + std::string(cpu.a2Summary),
               "a saved GPU preference lost its explanation");
@@ -117,6 +181,23 @@ struct MainScreenTestAccess {
     gpu.set_hovered(false);
   }
 
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  static void verifyPendingGpuAction(MainScreen& screen, Processor& processor) {
+    auto& gpu = *screen.gpu_;
+    if (!processor.gpuStatus().available || processor.gpuStatus().requested || !gpu.is_enabled())
+      throw std::runtime_error("pending action fixture needs a prepared, eligible CPU rig");
+    gpu.on_mouse_down({8, 8});
+    gpu.on_mouse_up({8, 8});
+    gpu.set_hovered(true);
+    const auto status = processor.gpuStatus();
+    if (!status.pendingGpuSwitch || !status.requested || !status.available || status.gpuStages ||
+        gpu.label() != "GPU switch applies at next host prepare" ||
+        gpu.access_label() != gpu.label() || screen.faceplateHint_ != gpu.label())
+      throw std::runtime_error("pending GPU request did not retain availability and accessible action");
+    processor.setGpuRequested(false);
+  }
+#endif
+
   static const std::string& hint(const MainScreen& screen) { return screen.faceplateHint_; }
   static vellum::view::TextButton& spreadAdvert(MainScreen& screen) { return *screen.spreadAdvert_; }
   static vellum::view::TextButton* accountRow(MainScreen& screen) { return screen.accountRow_; }
@@ -129,6 +210,170 @@ struct MainScreenTestAccess {
 };
 
 struct LevelControlsTestAccess {
+  static void checkStaleCatalogGeneration(LevelControls& editor, Processor& processor,
+                                          const std::vector<uint8_t>& bytes) {
+    editor.addCatalogView();
+    editor.catalogPurpose_ = LevelControls::CatalogPurpose::browse;
+    editor.catalogReplace_.reset();
+    editor.selected_ = 0;
+    editor.main_->set_visible(true);
+    const auto restore = [&](bool preset) {
+      if (!preset) {
+        if (!processor.deserialize_plugin_state(processor.serialize_plugin_state()))
+          throw std::runtime_error("Catalog host restore fixture was refused");
+      } else {
+        const auto path = std::filesystem::temp_directory_path() /
+            ("tone3000-catalog-generation-" + std::to_string(
+                std::chrono::steady_clock::now().time_since_epoch().count()) + ".tonepreset");
+        processor.savePreset(path);
+        try { processor.loadPreset(path); }
+        catch (...) { std::filesystem::remove(path); throw; }
+        std::filesystem::remove(path);
+      }
+    };
+    for (const bool preset : {false, true}) {
+      const auto generation = processor.restoreGeneration();
+      auto pending = std::make_shared<LevelControls::CatalogDownload>();
+      pending->tone.title = "Old browse request";
+      pending->tone.id = 42;
+      pending->tone.format = "nam";
+      pending->asset.bytes = bytes;
+      pending->restoreGeneration = generation;
+      editor.catalogDownload_ = std::move(pending);
+      editor.catalogJob_ = catalogJobs().submit({}, [](auto&) {});
+      editor.catalogJob_.wait();
+      restore(preset);
+      const auto state = processor.serialize_plugin_state();
+      if (processor.restoreGeneration() == generation || !editor.finishCatalogDownload() ||
+          processor.serialize_plugin_state() != state ||
+          editor.catalogStatus_->text() != "The session changed. Select the catalog item again.")
+        throw std::runtime_error("A pre-restore browse completion installed over the restored model");
+      CatalogTone queued;
+      queued.title = "Old queued browse card";
+      queued.id = 43;
+      queued.format = "nam";
+      editor.downloadCatalogModel(queued, generation);
+      if (editor.pendingCatalogTone_ || editor.catalogDownload_ ||
+          editor.catalogStatus_->text() != "The session changed. Select the catalog item again.")
+        throw std::runtime_error("A pre-restore browse card started another download or lost its notice");
+      editor.catalogStatus_->set_text("");
+      editor.pendingCatalogTone_ = queued;
+      editor.pendingCatalogToneGeneration_ = generation;
+      editor.resumePendingCatalogTone();
+      if (editor.pendingCatalogTone_ ||
+          editor.catalogStatus_->text() != "The session changed. Select the catalog item again.")
+        throw std::runtime_error("A stale sign-in request was dropped without a notice");
+
+      bool resumed = false;
+      const auto deferredGeneration = processor.restoreGeneration();
+      editor.deferCatalogModelAction([&] {
+        resumed = true;
+        auto fresh = processor.catalogReplaceTarget(0);
+        processor.loadCatalogAsset(bytes, true, false, fresh,
+                                   {.model = "Deferred model step"}, processor.restoreGeneration());
+      }, deferredGeneration);
+      restore(preset);
+      const auto after = processor.serialize_plugin_state();
+      if (!editor.afterRestore_) throw std::runtime_error("Deferred model step lost its completion");
+      std::exchange(editor.afterRestore_, {})();
+      if (resumed || processor.serialize_plugin_state() != after)
+        throw std::runtime_error("A deferred model step reacquired a target after restore");
+
+      // The host can restore after the deferred check has passed. Complete
+      // the actual step path with an in-memory asset instead of a network job.
+      editor.detailOpen_ = true;
+      editor.main_->set_visible(true);
+      bool completed = false, raced = false, stepped = false;
+      editor.completeCatalogStepForTest_ = [&] {
+        auto result = std::exchange(editor.modelStep_, {});
+        if (!result) throw std::runtime_error("Deferred step did not carry a target");
+        completed = true;
+        result->asset.bytes = bytes;
+        result->names.model = "Fresh step capture";
+        result->names.modelId = preset ? 202 : 201;
+        editor.applyCatalogModelStep(std::move(result));
+      };
+      const auto original = processor.catalogSelection(0).value();
+      editor.deferredAfterGenerationCheckForTest_ = [&] { restore(preset); raced = true; };
+      editor.deferCatalogModelAction([&] {
+        stepped = true;
+        editor.stepCatalogModel(1, original);
+      }, original.target.restoreGeneration);
+      const auto beforeRace = processor.serialize_plugin_state();
+      std::exchange(editor.afterRestore_, {})();
+      std::cout << "Deferred race " << preset << ": raced=" << raced << " stepped=" << stepped
+                << " completed=" << completed << " generation=" << processor.restoreGeneration()
+                << "/" << original.target.restoreGeneration
+                << " stateSame=" << (processor.serialize_plugin_state() == beforeRace) << '\n';
+      if (!raced || !stepped || !completed ||
+          processor.restoreGeneration() == original.target.restoreGeneration ||
+          processor.serialize_plugin_state() != beforeRace)
+        throw std::runtime_error("A restore after the deferred check installed a fresh-generation target");
+
+      // A new click after that restore has a new generation and may install.
+      const auto fresh = processor.catalogSelection(0).value();
+      completed = false;
+      editor.stepCatalogModel(1);
+      if (!completed || processor.blockNames(0).modelId != (preset ? 202 : 201) ||
+          processor.catalogSelection(0)->target.identity.lock() == fresh.target.identity.lock())
+        throw std::runtime_error("A fresh catalog step after restore was refused");
+      editor.completeCatalogStepForTest_ = {};
+    }
+    // A restore can invalidate a replacement target while its catalog stays open.
+    // Both an in-flight download and a fresh click must close that stale view.
+    for (const int scenario : {0, 1, 2}) {
+      editor.catalogPurpose_ = LevelControls::CatalogPurpose::replace;
+      editor.catalogFromMain_ = true;
+      editor.catalog_->set_visible(true);
+      editor.catalogReplace_ = processor.catalogReplaceTarget(0);
+      const auto generation = processor.restoreGeneration();
+      if (!editor.catalogReplace_) throw std::runtime_error("Could not capture replacement target");
+      if (scenario == 2) {
+        processor.loadCatalogAsset(bytes, true, false, editor.catalogReplace_);
+        if (processor.restoreGeneration() != generation)
+          throw std::runtime_error("Replacement identity fixture changed generation");
+      } else if (!processor.deserialize_plugin_state(processor.serialize_plugin_state())) {
+        throw std::runtime_error("Could not set up stale replacement target");
+      }
+      CatalogTone tone;
+      tone.id = 45;
+      tone.format = "nam";
+      if (scenario == 0) {
+        auto pending = std::make_shared<LevelControls::CatalogDownload>();
+        pending->tone = tone;
+        pending->asset.bytes = bytes;
+        pending->restoreGeneration = generation;
+        editor.catalogDownload_ = std::move(pending);
+        editor.catalogJob_ = catalogJobs().submit({}, [](auto&) {});
+        editor.catalogJob_.wait();
+        if (!editor.finishCatalogDownload()) throw std::runtime_error("Replacement did not finish");
+      } else {
+        editor.downloadCatalogModel(tone, processor.restoreGeneration());
+      }
+      if (editor.catalogReplace_ || editor.catalog_->visible() || editor.pendingCatalogTone_ ||
+          editor.catalogDownload_ ||
+          editor.status_->text() != "The session changed. Reopen the catalog to replace a block.")
+        throw std::runtime_error("Stale replacement view remained open or lost its reopen notice");
+    }
+    editor.catalogPurpose_ = LevelControls::CatalogPurpose::browse;
+    auto settings = processor.blockSettings(0).value();
+    settings.output = settings.output < 0.5f ? 0.75f : 0.25f;
+    if (!processor.setBlockSettings(0, settings)) throw std::runtime_error("Could not create history fixture");
+    for (const bool redo : {false, true}) {
+      const auto generation = processor.restoreGeneration();
+      if (!(redo ? processor.redoChain() : processor.undoChain()))
+        throw std::runtime_error("Could not navigate catalog history fixture");
+      CatalogTone stale;
+      stale.id = 44;
+      stale.format = "nam";
+      editor.catalogStatus_->set_text("");
+      editor.downloadCatalogModel(stale, generation);
+      if (processor.restoreGeneration() == generation || editor.catalogDownload_ ||
+          editor.catalogStatus_->text() != "The session changed. Select the catalog item again.")
+        throw std::runtime_error("History change did not explain the stale catalog request");
+    }
+  }
+
   static void checkSettingsEscape(LevelControls& editor, LevelControls& other) {
     using namespace vellum::view;
     const auto require = [](bool ok, const char* why) {
@@ -272,6 +517,14 @@ struct LevelControlsTestAccess {
     });
     editor.updateMainGpuStatus(editor.processor_.gpuStatus());
   }
+
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  static void checkPendingGpuAction(LevelControls& editor, Processor& processor) {
+    editor.updateMainGpuStatus(processor.gpuStatus());
+    MainScreenTestAccess::verifyPendingGpuAction(*editor.main_, processor);
+    editor.updateMainGpuStatus(processor.gpuStatus());
+  }
+#endif
 
   static MainScreen& mainScreen(LevelControls& editor) { return *editor.main_; }
   static void failModelSwitch(LevelControls& editor) {
@@ -452,10 +705,20 @@ int checkSettings(const std::string& path) {
   bool closed = false;
   bool aboutOpened = false;
   bool showInfoBar = false;
+  t3k::GpuDelayState gpuDelay;
   auto applyGate = [&](bool visible) { showGate = visible; };
   t3k::SettingsScreen settings(path, [&] { closed = true; }, applyGate,
                                PULP_PLUGIN_VERSION, [&] { aboutOpened = true; },
-                               [&](bool show) { showInfoBar = show; });
+                               [&](bool show) { showInfoBar = show; },
+                               [&] { return gpuDelay; },
+                               [&](bool a2, t3k::GpuDelayChoice choice) {
+                                 (a2 ? gpuDelay.a2 : gpuDelay.a1) = choice;
+                                 gpuDelay.pending = true;
+                               },
+                               [&] {
+                                 gpuDelay.a1 = gpuDelay.a2 = t3k::GpuDelayChoice::safer;
+                                 gpuDelay.pending = true;
+                               });
   settings.set_bounds({0, 0, 1024, 614});
   settings.layout_children_if_needed();
   auto* infoBar = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 88}));
@@ -504,33 +767,63 @@ int checkSettings(const std::string& path) {
   if (!scroll || settings.hit_test({320, 776})) return 1;
   scroll->scroll_by(0, 240, false);
   const float firstOffset = scroll->scroll_y();
-  auto* version = settings.hit_test({320, 776 - firstOffset});
-  if (firstOffset <= 162 || !version || version == &settings) return 1;
-  version->on_mouse_down({24, 12});
-  version->on_mouse_up({24, 12});
-  if (!aboutOpened) return 1;
-
   auto* blockSize = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 627 - firstOffset}));
   auto* blockNormalize = dynamic_cast<vellum::view::Toggle*>(settings.hit_test({708, 702 - firstOffset}));
-  if (!blockSize || !blockNormalize) return 1;
+  if (firstOffset <= 162 || !blockSize || !blockNormalize) return 1;
   blockSize->on_mouse_down({20, 12});
   blockNormalize->on_mouse_down({20, 12});
   reopened.refresh();
   if (!reopened.showsBlockSize() || !reopened.showsBlockNormalize()) return 1;
 
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  if (!settings.hasGpuDelayControls()) return 1;
+  scroll->scroll_by(0, 500, false);
+  const float gpuOffset = scroll->scroll_y();
+  auto clickDelay = [&](float top, std::string_view label) {
+    auto* button = dynamic_cast<vellum::view::TextButton*>(settings.hit_test({320, top + 15 - gpuOffset}));
+    if (!button || button->label() != label) return false;
+    button->on_mouse_down({24, 15});
+    button->on_mouse_up({24, 15});
+    return true;
+  };
+  if (gpuOffset < 600 || !clickDelay(893, "A1 Lower · 256 samples") ||
+      !clickDelay(1052, "A2 Lower · 512 samples") ||
+      gpuDelay.a1 != t3k::GpuDelayChoice::lower || gpuDelay.a2 != t3k::GpuDelayChoice::lower ||
+      !gpuDelay.pending || !clickDelay(1117, "Reset to safe") ||
+      gpuDelay.a1 != t3k::GpuDelayChoice::safer || gpuDelay.a2 != t3k::GpuDelayChoice::safer) return 1;
+#else
+  if (settings.hasGpuDelayControls() || reopened.hasGpuDelayControls()) return 1;
+  const float gpuOffset = firstOffset;
+#endif
+  constexpr float versionY =
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+      1252;
+#else
+      776;
+#endif
+  auto* version = settings.hit_test({320, versionY - gpuOffset});
+  if (!version || version == &settings) return 1;
+  version->on_mouse_down({24, 12});
+  version->on_mouse_up({24, 12});
+  if (!aboutOpened) return 1;
+
   settings.set_bounds({0, 0, 1024, 400});
   settings.layout_children_if_needed();
   scroll->scroll_by(0, 300, false);
   const float offset = scroll->scroll_y();
-  if (offset <= 376 || settings.hit_test({320, 776 - offset}) != version) return 1;
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  if (offset <= gpuOffset || settings.hit_test({320, versionY - offset}) != version) return 1;
+#else
+  if (settings.hit_test({320, versionY - offset}) != version) return 1;
+#endif
   aboutOpened = false;
   version->on_mouse_down({24, 12});
   version->on_mouse_up({24, 12});
   if (!aboutOpened) return 1;
   settings.set_bounds({0, 0, 1024, 614});
   settings.layout_children_if_needed();
-  if (scroll->scroll_y() > 186) return 1;
-  scroll->scroll_by(0, -300, false);
+  if (scroll->scroll_y() > gpuOffset) return 1;
+  scroll->scroll_by(0, -1000, false);
   if (scroll->scroll_y() != 0 || settings.hit_test({320, 776})) return 1;
 
   auto* close = settings.hit_test({714, 42});
@@ -548,8 +841,125 @@ int checkSettings(const std::string& path) {
   unsaved->on_mouse_up({20, 12});
   if (!unsaved->is_on() || !showGate) return 1;
 
-  std::cout << "Settings gate and A2 default persisted; scrolling, version, close and save failure passed.\n";
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  std::cout << "Settings gate, A2 default and atomic GPU delay reset passed; scrolling, version, close and save failure passed.\n";
+#else
+  std::cout << "Strict Settings has no Experimental GPU delay controls; scrolling, version, close and save failure passed.\n";
+#endif
   return 0;
+}
+
+int checkGpuDelayEditorStress() try {
+  pulp::format::HeadlessHost host([]() -> std::unique_ptr<pulp::format::Processor> {
+    return std::make_unique<t3k::Processor>(std::string{});
+  });
+  auto& rig = static_cast<t3k::Processor&>(*host.processor());
+  rig.loadCatalogAsset(t3k::fixtures::a2SignalBytes(), true, false);
+  host.prepare(48000, 128, 2, 2);
+  std::atomic<bool> editsDone{false};
+  std::atomic<unsigned> callbacks{0};
+  std::exception_ptr audioError;
+  std::thread audio([&] {
+    try {
+      pulp::audio::Buffer<float> input(2, 128), output(2, 128);
+      for (const auto channel : {0, 1})
+        std::fill(input.channel(channel).begin(), input.channel(channel).end(), .04f);
+      const auto in = std::as_const(input).view();
+      auto out = output.view();
+      pulp::format::ProcessContext context;
+      context.sample_rate = 48000;
+      context.num_samples = 128;
+      context.process_mode = pulp::format::ProcessMode::Realtime;
+      context.render_speed_hint = pulp::format::RenderSpeedHint::Realtime;
+      bool audible = false;
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+      while (!editsDone.load(std::memory_order_acquire) || callbacks.load() < 512) {
+        if (std::chrono::steady_clock::now() >= deadline)
+          throw std::runtime_error("Editor stress audio callback timed out");
+        host.process(out, in, context);
+        for (const auto sample : output.channel(0)) {
+          if (!std::isfinite(sample)) throw std::runtime_error("Editor stress rendered NaN");
+          audible |= std::abs(sample) > 1e-6f;
+        }
+        callbacks.fetch_add(1, std::memory_order_release);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      if (!audible) throw std::runtime_error("Editor stress rendered silence");
+    } catch (...) { audioError = std::current_exception(); }
+  });
+  unsigned closed = 0;
+  unsigned delayRequests = 0;
+  unsigned resets = 0;
+  std::exception_ptr editError;
+  try {
+    for (unsigned editor = 0; editor < 55; ++editor) {
+      bool closeRequested = false;
+      auto screen = std::make_unique<t3k::SettingsScreen>(
+          std::string{}, [&] { closeRequested = true; }, [](bool) {}, PULP_PLUGIN_VERSION,
+          [] {}, [](bool) {}, [&] { return rig.gpuDelayState(); },
+          [&](bool a2, t3k::GpuDelayChoice choice) {
+            if (!rig.setGpuDelayChoice(a2, choice))
+              throw std::runtime_error("Editor stress rejected a delay request");
+            ++delayRequests;
+          },
+          [&] {
+            rig.resetGpuDelayToSafe();
+            ++resets;
+          });
+      screen->set_bounds({0, 0, 1024, 614});
+      screen->layout_children_if_needed();
+      auto* gate = dynamic_cast<vellum::view::Toggle*>(screen->hit_test({708, 205}));
+      if (!gate) throw std::runtime_error("Editor stress lost its Settings scroll view");
+      auto* scroll = dynamic_cast<vellum::view::ScrollView*>(gate->parent()->parent());
+      if (!scroll) throw std::runtime_error("Editor stress lost its Settings scroll view");
+      scroll->scroll_by(0, 240, false);
+      scroll->scroll_by(0, 500, false);
+      const auto offset = scroll->scroll_y();
+      const auto click = [&](float top, std::string_view label) {
+        auto* button = dynamic_cast<vellum::view::TextButton*>(screen->hit_test({320, top + 15 - offset}));
+        if (!button || button->label() != label)
+          throw std::runtime_error("Editor stress lost a GPU delay control");
+        button->on_mouse_down({24, 15});
+        button->on_mouse_up({24, 15});
+      };
+      click(893, "A1 Lower · 256 samples");
+      click(1052, "A2 Lower · 512 samples");
+      const auto afterLower = callbacks.load(std::memory_order_acquire);
+      const auto nextCallback = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+      while (callbacks.load(std::memory_order_acquire) == afterLower &&
+             std::chrono::steady_clock::now() < nextCallback)
+        std::this_thread::yield();
+      if (callbacks.load(std::memory_order_acquire) == afterLower)
+        throw std::runtime_error("Editor stayed open without a realtime callback");
+      click(1117, "Reset to safe");
+      if (const auto safe = rig.gpuDelayState(); safe.a1 != t3k::GpuDelayChoice::safer ||
+          safe.a2 != t3k::GpuDelayChoice::safer)
+        throw std::runtime_error("Reset to safe published mixed delay choices");
+      scroll->scroll_by(0, -1000, false);
+      screen->layout_children_if_needed();
+      auto* close = screen->hit_test({714, 42});
+      if (!close) throw std::runtime_error("Editor stress lost its close button");
+      close->on_mouse_down({14, 14});
+      close->on_mouse_up({14, 14});
+      if (!closeRequested) throw std::runtime_error("Editor stress did not close Settings");
+      screen.reset();
+      ++closed;
+    }
+  } catch (...) { editError = std::current_exception(); }
+  editsDone.store(true, std::memory_order_release);
+  audio.join();
+  if (audioError) std::rethrow_exception(audioError);
+  if (editError) std::rethrow_exception(editError);
+  if (callbacks.load() < 512 || closed != 55 || delayRequests != 110 || resets != 55)
+    throw std::runtime_error("Editor stress missed a delay request, close or callback");
+  host.release();
+  std::cout << "GPU delay editor stress passed: " << delayRequests << " requests, " << resets
+            << " atomic resets, " << closed << " closes, "
+            << callbacks.load() << " realtime callbacks\n";
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << "GPU delay editor stress failed: " << error.what() << '\n';
+  return 1;
 }
 
 int checkBlockOptions() {
@@ -882,7 +1292,7 @@ int checkEditorSpread() try {
   return 1;
 }
 
-enum class TierCheck { restore, accessibility, gpuLite, gpuFull };
+enum class TierCheck { restore, accessibility, gpuLite, gpuFull, pendingGpu };
 
 int checkEditorTierActions(TierCheck mode) try {
   using namespace t3k::fixtures;
@@ -940,7 +1350,8 @@ int checkEditorTierActions(TierCheck mode) try {
     if (!host.load_state(state) || processor.restoreGeneration() != generation + 1)
       throw std::runtime_error(std::string(name) + " restore failed or generation did not advance");
   };
-  const bool afterGpu = mode == TierCheck::gpuLite || mode == TierCheck::gpuFull;
+  const bool afterGpu = mode == TierCheck::gpuLite || mode == TierCheck::gpuFull ||
+                        mode == TierCheck::pendingGpu;
   const bool startsFull = mode == TierCheck::gpuLite;
   if (mode == TierCheck::restore) {
     restore("generic", genericState);
@@ -966,6 +1377,15 @@ int checkEditorTierActions(TierCheck mode) try {
   editor.set_bounds({0, 0, 1024, 614});
   editor.editor_opened();
   if (mode == TierCheck::restore) t3k::LevelControlsTestAccess::checkCpuFooter(editor);
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  if (afterGpu) t3k::LevelControlsTestAccess::checkPendingGpuAction(editor, processor);
+  if (mode == TierCheck::pendingGpu) {
+    editor.editor_closing();
+    host.release();
+    std::cout << "Pending GPU availability and accessible action passed.\n";
+    return 0;
+  }
+#endif
   const auto button = [&](float x, float y, const char* label) {
     editor.layout_children_if_needed();
     auto* hit = editor.hit_test({x, y});
@@ -1009,9 +1429,16 @@ int checkEditorTierActions(TierCheck mode) try {
     const auto before = processor.catalogReplaceTarget(0).value().identity.lock();
     click(button(972, 595, "Use GPU for eligible models"));
     const auto after = processor.catalogReplaceTarget(0).value().identity.lock();
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+    if (!processor.gpuStatus().requested || !processor.gpuStatus().pendingGpuSwitch ||
+        !before || before != after || processor.restoreGeneration() != generation ||
+        processor.latency_samples() != 0)
+      throw std::runtime_error("GPU selection did not defer the A2 asset and latency until prepare");
+#else
     if (!processor.gpuStatus().requested || !before || !after || before == after ||
         processor.restoreGeneration() != generation)
       throw std::runtime_error("GPU selection did not replace the A2 asset at the same restore generation");
+#endif
     editor.editor_idle();
     click(startsFull ? liteAction : fullAction);
     check(startsFull ? "first Lite click after GPU" : "first Full click after GPU",
@@ -1186,6 +1613,29 @@ int checkEditorCatalogNavigation() try {
   editor.set_bounds({0, 0, 1024, 614});
   t3k::LevelControlsTestAccess::checkNavigation(editor, peer);
   std::cout << "Catalog footer stayed fixed across delayed, multi-page, single, empty and failed searches.\n";
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
+}
+
+int checkEditorCatalogGeneration() try {
+  const auto factory = []() -> std::unique_ptr<pulp::format::Processor> {
+    return std::make_unique<t3k::Processor>(std::string{});
+  };
+  pulp::format::HeadlessHost host(factory);
+  auto& processor = static_cast<t3k::Processor&>(*host.processor());
+  const auto bytes = t3k::fixtures::a2SignalBytes();
+  processor.loadCatalogAsset(bytes, true, false, {},
+                             {.tone = "Restored tone", .toneId = 42, .modelId = 1});
+  pulp::format::StateStoreParamPort port(processor.state());
+  pulp::vellum::ParamPortModel params(port);
+  CaptureEditorContext context(port);
+  pulp::vellum::EditorEnv env(context, params);
+  t3k::LevelControls editor(env, processor, t3k::LevelControls::Context::offlineTierTest);
+  editor.set_bounds({0, 0, 1024, 614});
+  t3k::LevelControlsTestAccess::checkStaleCatalogGeneration(editor, processor, bytes);
+  std::cout << "Browse completion and deferred model step rejected stale host and preset generations.\n";
   return 0;
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';
@@ -1674,7 +2124,13 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--check-block-options") return checkBlockOptions();
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-catalog-navigation")
     return checkEditorCatalogNavigation();
+  if (argc == 2 && std::string_view(argv[1]) == "--check-editor-catalog-generation")
+    return checkEditorCatalogGeneration();
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-spread") return checkEditorSpread();
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  if (argc == 2 && std::string_view(argv[1]) == "--check-editor-pending-gpu")
+    return checkEditorTierActions(TierCheck::pendingGpu);
+#endif
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-restore-tier-actions")
     return checkEditorTierActions(TierCheck::restore);
   if (argc == 2 && std::string_view(argv[1]) == "--check-editor-tier-accessibility")
@@ -1687,6 +2143,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   if (argc == 3 && std::string_view(argv[1]) == "--check-settings") return checkSettings(argv[2]);
+  if (argc == 2 && std::string_view(argv[1]) == "--check-gpu-delay-editor-stress")
+    return checkGpuDelayEditorStress();
   if (argc == 2 && std::string_view(argv[1]) == "--check-gallery") return checkGallery();
   if (argc == 2 && std::string_view(argv[1]) == "--check-presets") return checkPresetControls();
   if (argc == 2 && std::string_view(argv[1]) == "--check-models") return checkModelNavigation();

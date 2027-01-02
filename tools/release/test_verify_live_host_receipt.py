@@ -2197,6 +2197,16 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
                     with self.subTest(tier=tier, text=text, lane=lane), self.assertRaisesRegex(ValueError, message):
                         check(self.changed_item(item, "receipt", changed))
 
+    def test_gpu_priming_is_not_gpu_delivery(self):
+        self.check()
+        delivered = self.receipt["gpu_status_message"]
+        for line in ("GPU priming · pending", "GPU priming · +384 · pending",
+                     delivered.replace("GPU audio", "GPU priming")):
+            with self.subTest(line=line), self.assertRaisesRegex(
+                    ValueError, "gpu_status_message must use a supported GPU status"):
+                self.receipt["gpu_status_message"] = line
+                self.check()
+
     def test_only_these_status_lines_qualify(self):
         # Every line describeGpuStatus() can start with, in every kind of cell,
         # with each worker detail. A new label in the source must be added here.
@@ -2204,6 +2214,8 @@ class LiveReceipt(CalibrationFixture, unittest.TestCase):
         printed = set(re.findall(r'"((?:CPU|GPU|Audio engine|Dropout)[A-Za-z +]*)[ ·"]', source))
         labels = {"CPU audio", "GPU ready", "Audio engine unknown", "GPU selected + CPU fallback", "GPU selected",
                   "GPU + CPU fallback", "CPU fallback", "GPU audio"}
+        if "previewGpuStatusText" in source:
+            labels.add("GPU priming")
         self.assertEqual({item.strip() for item in printed} - {"GPU blocks", "CPU NAM", "CPU until audio restarts",
                                                                "A2 on CPU"}, labels | {"Dropouts", "Dropout"})
         a2 = self.collection("A2Full", cells=[("VST3", 48000, 32, 1)])[0]

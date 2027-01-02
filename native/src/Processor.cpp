@@ -3,6 +3,15 @@
 #if defined(T3K_HAS_A2_MEASURED_TIMING_APPROVALS)
 #include T3K_A2_MEASURED_TIMING_HEADER
 #endif
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+#if (defined(T3K_HAS_A2_CALIBRATION_APPROVALS) && T3K_HAS_A2_CALIBRATION_APPROVALS) || \
+    (defined(T3K_HAS_A2_MEASURED_TIMING_APPROVALS) && T3K_HAS_A2_MEASURED_TIMING_APPROVALS)
+#error "Preview records cannot be compiled with qualified A2 approvals"
+#endif
+#include "A2PreviewIdentity.hpp"
+extern "C" __attribute__((used, retain, section("__DATA_CONST,__t3k_a2_preview")))
+const char tone3000_a2_preview_identity[] = T3K_A2_PREVIEW_IDENTITY_JSON;
+#endif
 #include <pulp/gpu_audio/gpu_audio_availability.hpp>
 
 #include <pulp/state/properties_file.hpp>
@@ -41,6 +50,13 @@ constexpr auto namesOverhead = blockNamesTag.size() + sizeof(uint32_t) +
     Processor::maxBlocks * (8 * sizeof(uint32_t) + 3 * blockNameLimit + artworkUrlLimit);
 constexpr std::array<uint8_t, 4> gpuStateTag{'T', '3', 'G', '1'};
 constexpr std::array<uint8_t, 4> cpuStateTag{'T', '3', 'G', '0'};
+// Keep the historical preset file-size allowance in strict builds too. The
+// strict decoder still rejects this preview-only state extension.
+constexpr std::size_t gpuDelayStateAllowance = 6;
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+constexpr std::array<uint8_t, 4> gpuDelayStateTag{'T', '3', 'D', '1'};
+static_assert(gpuDelayStateAllowance == gpuDelayStateTag.size() + 2);
+#endif
 constexpr std::array<uint8_t, 4> stateTag{'T', '3', 'R', '1'};
 constexpr std::array<uint8_t, 4> oldChainTag{'T', '3', 'R', '2'};
 constexpr std::array<uint8_t, 4> trimChainTag{'T', '3', 'R', '3'};
@@ -299,7 +315,6 @@ void Processor::publishRig(std::unique_ptr<Rig> rig, RigChange change, std::opti
     for (auto& solo : laneSolo_) solo.store(false);
   branchedRouting_.store(rig_->route != 0, std::memory_order_relaxed);
   updateTail();
-  updateLatency();
   // Carried retries alone must not add a wait to unrelated control edits.
   deferredA2_ = pending;
   if (reclaimRetired(releasing || newPending) && pending.any() &&
@@ -311,7 +326,12 @@ void Processor::exchangeRig(std::unique_ptr<Rig> rig) {
   retired_.push_back(std::move(rig_));
   rig_ = std::move(rig);
   rig_->captureGeneration = ++captureGeneration_;
+  // A host must not observe a new playing rig before its latency is visible.
+  updateLatency();
   published_.store(rig_.get());
+#if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
+  if (testAfterRigPublish_) testAfterRigPublish_(this, testRigPublishContext_);
+#endif
 }
 
 // Under rigMutex_. Charge the source on observation, even if its park
@@ -406,10 +426,14 @@ bool Processor::retryA2(const std::bitset<maxBlocks>& pending, a2::ObservedBlock
       accountA2LateStops();
       if (a2LateStops_ >= a2LateLimit || gpuProtection_.dropouts.load(std::memory_order_relaxed)) return true;
       if (stale()) return false;
+      auto runtime = a2::providerConfig;
+      runtime.lead = gpuLeadBlocks(true, rigPrepared_ ? preparedA2Delay_ : next->a2Delay);
       asset->stage.prepare(ChainRate::processingRate(rigRate_), rigFrames_, block.settings.modelSize,
-                           *asset->bytes, rigRate_, a2::providerConfig, false, block.a2Delay,
+                           *asset->bytes, rigRate_, runtime, false, block.a2Delay,
                            observeHost_ ? a2::ObservedBlock::frames(shape) : rigFrames_,
-                           observeHost_ ? &block.a2Cells : nullptr);
+                           observeHost_ ? &block.a2Cells : nullptr,
+                           gpuLeadBlocks(false, rigPrepared_ ? preparedA1Delay_ : next->a1Delay),
+                           next->gpuRequested);
       if (!asset->stage.a2Prepared()) {
         // A reader may have entered while the provider was starting.
         // Keep the original DSP and its running delay intact. Only the
@@ -759,7 +783,12 @@ void Processor::cancelA2Capture() {
 
 Processor::GpuStatus Processor::gpuStatus() const {
   std::lock_guard lock(rigMutex_);
-  GpuStatus status{.requested = rig_->gpuRequested, .latencySamples = gpuHostLatency()};
+  GpuStatus status{.requested = rig_->gpuRequested, .latencySamples = gpuHostLatency(),
+                   .sampleRate = rigRate_};
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  status.pendingGpuSwitch = pendingGpuRequest_ && *pendingGpuRequest_ != rig_->gpuRequested;
+  status.requested = pendingGpuRequest_.value_or(rig_->gpuRequested);
+#endif
   bool bypassedEligible = false;
   for (std::size_t index = 0; index < rig_->blocks.size(); ++index) {
     const auto& block = rig_->blocks[index];
@@ -790,7 +819,10 @@ Processor::GpuStatus Processor::gpuStatus() const {
         a2Status.reason = failure;
         a2Status.explanation = explainA2Gpu(a2Status.reason);
       }
-      if (isA2) status.noteA2(a2Status, index);
+      if (isA2) {
+        status.noteA2(a2Status, index);
+        status.noteA2Path(stage);
+      }
       if (!isA2 || (!a2Status.eligible && a2Status.reason.empty()))
         status.noteModel(stage.gpuEligibility(), stage.gpuProblem());
       if (stage.latencySamples() > 0) {
@@ -812,10 +844,12 @@ Processor::GpuStatus Processor::gpuStatus() const {
       status.problem = "Only a software GPU adapter is available";
     else if (forced != GpuAudioUnavailableReason::None)
       status.problem = "GPU audio is disabled by configuration";
-    else if (status.requested && status.problem.empty()) status.problem = "GPU audio could not start";
+    else if (status.requested && !status.pendingGpuSwitch && status.problem.empty())
+      status.problem = "GPU audio could not start";
   }
   status.available = status.available && !rig_->route && rigPrepared_ && supportsGpuHostRate(rigRate_) &&
-      forced == GpuAudioUnavailableReason::None && (!status.requested || status.gpuStages > 0);
+      forced == GpuAudioUnavailableReason::None &&
+      (!status.requested || status.pendingGpuSwitch || status.gpuStages > 0);
   status.dropoutBlocks = gpuProtection_.dropouts.load(std::memory_order_relaxed);
   status.protectedCpuBlocks = gpuProtection_.protectedCpuBlocks.load(std::memory_order_relaxed);
   if (status.dropoutBlocks) {
@@ -829,6 +863,17 @@ Processor::GpuStatus Processor::gpuStatus() const {
 
 void Processor::setGpuRequested(bool requested) {
   std::lock_guard lock(rigMutex_);
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  if (pendingGpuRequest_.value_or(rig_->gpuRequested) == requested &&
+      !(pendingGpuRequest_ ? pendingGpuLegacyCpuState_ : rig_->legacyCpuState)) return;
+  // A new GPU stage changes latency and starts with empty delay history.
+  // Keep the published engine intact until the host has stopped and prepares.
+  pendingGpuRequest_ = requested == rig_->gpuRequested && !rig_->legacyCpuState
+      ? std::nullopt : std::optional<bool>(requested);
+  pendingGpuLegacyCpuState_ = false;
+  flag_state_dirty();
+  return;
+#endif
   // A direct CPU selection on a tagless project is the first explicit
   // choice. Publish its tag while retaining every existing CPU stage.
   if (rig_->gpuRequested == requested && !rig_->legacyCpuState) return;
@@ -863,6 +908,44 @@ void Processor::setGpuRequested(bool requested) {
   flag_state_dirty();
 }
 
+bool Processor::setGpuDelayChoice(bool a2, GpuDelayChoice choice) {
+  if (!validGpuDelayChoice(a2, choice)) return false;
+#if !defined(T3K_HAS_A2_PREVIEW_RECORDS) || !T3K_HAS_A2_PREVIEW_RECORDS
+  return false;
+#else
+  std::lock_guard lock(rigMutex_);
+  auto& selected = a2 ? requestedA2Delay_ : requestedA1Delay_;
+  if (selected == choice) return true;
+  selected = choice;
+  if (rig_->legacyCpuState && !pendingGpuRequest_) pendingGpuRequest_ = rig_->gpuRequested;
+  if (pendingGpuRequest_) pendingGpuLegacyCpuState_ = false;
+  flag_state_dirty();
+  return true;
+#endif
+}
+
+void Processor::resetGpuDelayToSafe() {
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  std::lock_guard lock(rigMutex_);
+  if (requestedA1Delay_ == GpuDelayChoice::safer && requestedA2Delay_ == GpuDelayChoice::safer) return;
+  requestedA1Delay_ = requestedA2Delay_ = GpuDelayChoice::safer;
+  if (rig_->legacyCpuState && !pendingGpuRequest_) pendingGpuRequest_ = rig_->gpuRequested;
+  if (pendingGpuRequest_) pendingGpuLegacyCpuState_ = false;
+  flag_state_dirty();
+#endif
+}
+
+GpuDelayState Processor::gpuDelayState() const {
+  std::lock_guard lock(rigMutex_);
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  return {.a1 = requestedA1Delay_, .a2 = requestedA2Delay_,
+          .pending = rigPrepared_ && (requestedA1Delay_ != preparedA1Delay_ ||
+                                      requestedA2Delay_ != preparedA2Delay_)};
+#else
+  return {};
+#endif
+}
+
 void Processor::prepareBlock(const Rig& owner, Block& block, bool gpuRequested, const Block* previous,
                              bool waitForShape) {
   block.a2RetryFailure = {};
@@ -895,6 +978,10 @@ void Processor::prepareBlock(const Rig& owner, Block& block, bool gpuRequested, 
     }
   }
   if (const auto model = std::get_if<ModelAsset>(&block.asset)) {
+    const auto a1Choice = rigPrepared_ ? preparedA1Delay_ : owner.a1Delay;
+    const auto a2Choice = rigPrepared_ ? preparedA2Delay_ : owner.a2Delay;
+    auto runtime = a2::providerConfig;
+    runtime.lead = gpuLeadBlocks(true, a2Choice);
     auto gpuModel = gpuRequested && supportsGpuHostRate(rigRate_)
         ? std::span<const uint8_t>(*(*model)->bytes) : std::span<const uint8_t>{};
     if (observeHost_ && !gpuModel.empty() && block.isA2()) {
@@ -907,9 +994,10 @@ void Processor::prepareBlock(const Rig& owner, Block& block, bool gpuRequested, 
     if (atLimit && !block.a2Delay) gpuModel = {};
     (*model)->a2LateCounted = (*model)->a2Settled = false;
     (*model)->stage.prepare(rate, rigFrames_, block.settings.modelSize, gpuModel, rigRate_,
-                            a2::providerConfig, gpuProtection_.dropouts.load(std::memory_order_relaxed) != 0,
+                            runtime, gpuProtection_.dropouts.load(std::memory_order_relaxed) != 0,
                             block.a2Delay, observeHost_ ? a2::ObservedBlock::frames(block.a2Observation) : rigFrames_,
-                            observeHost_ ? &block.a2Cells : nullptr);
+                            observeHost_ ? &block.a2Cells : nullptr, gpuLeadBlocks(false, a1Choice),
+                            owner.gpuRequested);
     block.a2Delay = (*model)->stage.gpuEligibility() == GpuEligibility::A2 &&
                     (*model)->stage.latencySamples() > 0;
     // A fresh delay would suppress whole renders on retained downstream
@@ -1000,6 +1088,18 @@ void Processor::prepareRestoredRig(Rig& rig, bool preset) {
 
 void Processor::prepareRig(double rate, int frames, int conversionLatency) {
   std::lock_guard lock(rigMutex_);
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  // Host preparation is quiescent. Apply the saved choice before building a
+  // stage, then publish its latency while callbacks are still stopped.
+  if (pendingGpuRequest_) {
+    rig_->gpuRequested = *pendingGpuRequest_;
+    rig_->legacyCpuState = pendingGpuLegacyCpuState_;
+    pendingGpuRequest_.reset();
+    pendingGpuLegacyCpuState_ = false;
+  }
+  rig_->a1Delay = requestedA1Delay_;
+  rig_->a2Delay = requestedA2Delay_;
+#endif
   cancelA2Capture();
   observedBlock_.reset();
   a2ParkedAt_.reset();
@@ -1014,10 +1114,13 @@ void Processor::prepareRig(double rate, int frames, int conversionLatency) {
   reclaimRetired(false);
   a2LateStops_ = 0;
   rig_->a2AtLimit = false;
+  rigPrepared_ = false;
   // A fresh host preparation has no playing positions to preserve.
   for (auto& block : rig_->blocks) block.a2Delay = false;
   for (auto& block : rig_->blocks)
     prepareBlock(*rig_, block, rig_->gpuRequested && !rig_->route);
+  preparedA1Delay_ = rig_->a1Delay;
+  preparedA2Delay_ = rig_->a2Delay;
   rig_->updateGpuDelay();
   rigPrepared_ = true;
   scheduleA2Observation();
@@ -1040,21 +1143,33 @@ ChainRouting Processor::chainRouting() const {
   return {rig_->route != 0, (rig_->route & mergeRoute) != 0};
 }
 
-std::optional<Processor::CatalogReplaceTarget> Processor::catalogReplaceTarget(std::size_t index) const {
+std::optional<Processor::CatalogSelection> Processor::catalogSelection(std::size_t index) const {
   std::lock_guard lock(rigMutex_);
   if (index >= rig_->blocks.size()) return {};
-  return CatalogReplaceTarget{index, std::visit([](const auto& asset) -> std::weak_ptr<const void> {
+  const auto& block = rig_->blocks[index];
+  return CatalogSelection{{index, std::visit([](const auto& asset) -> std::weak_ptr<const void> {
     return asset->identity;
-  }, rig_->blocks[index].asset)};
+  }, block.asset), rig_->restoreGeneration + controlRestoreGeneration_},
+      block.names, std::holds_alternative<ModelAsset>(block.asset)};
+}
+
+std::optional<Processor::CatalogReplaceTarget> Processor::catalogReplaceTarget(std::size_t index) const {
+  const auto selection = catalogSelection(index);
+  return selection ? std::optional<CatalogReplaceTarget>(selection->target) : std::nullopt;
 }
 
 void Processor::installBlock(BlockAsset asset, bool append,
                              const std::optional<CatalogReplaceTarget>& replace, BlockNames names,
-                             float initialModelSize) {
+                             float initialModelSize,
+                             std::optional<uint64_t> expectedRestoreGeneration) {
   std::lock_guard lock(rigMutex_);
+  if (expectedRestoreGeneration &&
+      *expectedRestoreGeneration != rig_->restoreGeneration + controlRestoreGeneration_)
+    throw std::runtime_error("The session changed. Select the catalog item again.");
   if (replace) {
     const auto target = replace->identity.lock();
-    if (!target || replace->index >= rig_->blocks.size() ||
+    if (!target || replace->restoreGeneration != rig_->restoreGeneration + controlRestoreGeneration_ ||
+        replace->index >= rig_->blocks.size() ||
         !std::visit([&](const auto& current) { return current->identity == target; },
                     rig_->blocks[replace->index].asset)) {
       throw std::runtime_error("The selected block changed during the download");
@@ -1117,7 +1232,8 @@ void Processor::installBlock(BlockAsset asset, bool append,
 }
 
 void Processor::loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
-                          std::optional<CatalogReplaceTarget> replace, BlockNames names) {
+                          std::optional<CatalogReplaceTarget> replace, BlockNames names,
+                          std::optional<uint64_t> expectedRestoreGeneration) {
   if (isModel) {
     auto asset = std::make_shared<Asset<NamStage>>();
     asset->bytes = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
@@ -1126,12 +1242,14 @@ void Processor::loadAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
     const auto options = asset->stage.tierOptions(0.0f);
     const bool full = options && options->a2 && !preferencesPath_.empty() &&
                       preferences.load(preferencesPath_) && preferences.get_bool(fullNamTierPreference).value_or(false);
-    installBlock(std::move(asset), append, replace, std::move(names), options ? options->sizeFor(full) : 0.0f);
+    installBlock(std::move(asset), append, replace, std::move(names),
+                 options ? options->sizeFor(full) : 0.0f, expectedRestoreGeneration);
   } else {
     auto asset = std::make_shared<Asset<CabinetStage>>();
     asset->bytes = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
     asset->stage.load(*asset->bytes);
-    installBlock(std::move(asset), append, replace, std::move(names));
+    installBlock(std::move(asset), append, replace, std::move(names), 0.0f,
+                 expectedRestoreGeneration);
   }
 }
 
@@ -1144,10 +1262,12 @@ void Processor::loadCabinet(const std::filesystem::path& file, bool append) {
 }
 
 void Processor::loadCatalogAsset(std::vector<uint8_t> bytes, bool isModel, bool append,
-                                 std::optional<CatalogReplaceTarget> replace, BlockNames names) {
+                                 std::optional<CatalogReplaceTarget> replace, BlockNames names,
+                                 std::optional<uint64_t> expectedRestoreGeneration) {
   if (bytes.empty() || bytes.size() > (isModel ? modelLimit : cabinetLimit))
     throw std::runtime_error("Invalid catalog asset size");
-  loadAsset(std::move(bytes), isModel, append, std::move(replace), std::move(names));
+  loadAsset(std::move(bytes), isModel, append, std::move(replace), std::move(names),
+            expectedRestoreGeneration);
 }
 
 void Processor::clearBlocks() {
@@ -1156,6 +1276,8 @@ void Processor::clearBlocks() {
   auto empty = std::make_unique<Rig>();
   empty->gpuRequested = rig_->gpuRequested;
   empty->legacyCpuState = rig_->legacyCpuState;
+  empty->a1Delay = rig_->a1Delay;
+  empty->a2Delay = rig_->a2Delay;
   publishRig(std::move(empty), RigChange::edit);
   flag_state_dirty();
 }
@@ -1382,6 +1504,8 @@ bool Processor::stepHistory(bool redo) {
   const bool hasDelayMap = snapshot.hasA2DelayMap && !next->a2AtLimit;
   next->gpuRequested = rig_->gpuRequested;
   next->legacyCpuState = rig_->legacyCpuState;
+  next->a1Delay = rig_->a1Delay;
+  next->a2Delay = rig_->a2Delay;
   next->route = snapshot.route;
   next->mergeOffset = snapshot.mergeOffset;
   next->pan = snapshot.pan;
@@ -1499,7 +1623,7 @@ std::size_t Processor::blockCount() const {
 
 uint64_t Processor::restoreGeneration() const {
   std::lock_guard lock(rigMutex_);
-  return rig_->restoreGeneration;
+  return rig_->restoreGeneration + controlRestoreGeneration_;
 }
 
 std::optional<BlockSettings> Processor::blockSettings(std::size_t index) const {
@@ -1536,7 +1660,8 @@ bool Processor::setBlockTier(const CatalogReplaceTarget& target, uint64_t expect
   std::lock_guard lock(rigMutex_);
   // Check the model that supplied the labels and mutate only its size in one
   // critical section. The public settings snapshot resolves automatic mix.
-  if (expectedRestoreGeneration != rig_->restoreGeneration || target.index >= rig_->blocks.size())
+  if (expectedRestoreGeneration != rig_->restoreGeneration + controlRestoreGeneration_ ||
+      target.index >= rig_->blocks.size())
     return false;
   const auto& block = rig_->blocks[target.index];
   const auto model = std::get_if<ModelAsset>(&block.asset);
@@ -1559,7 +1684,8 @@ bool Processor::setBlockSettings(std::size_t index, BlockSettings settings,
                                  std::optional<uint64_t> expectedRestoreGeneration) {
   std::lock_guard lock(rigMutex_);
   // A host restore may have overtaken a click on the previous tier labels.
-  if (expectedRestoreGeneration && *expectedRestoreGeneration != rig_->restoreGeneration) return false;
+  if (expectedRestoreGeneration &&
+      *expectedRestoreGeneration != rig_->restoreGeneration + controlRestoreGeneration_) return false;
   return setBlockSettingsLocked(index, settings);
 }
 
@@ -1757,7 +1883,8 @@ PresetValues Processor::loadPreset(const std::filesystem::path& file) {
   constexpr auto currentOverhead = payloadOverhead + controls.size() * sizeof(uint32_t);
   constexpr auto oldOverhead = payloadOverhead + 2 * sizeof(uint32_t);
   const auto bytes = readAsset(file, rigLimit + currentOverhead + 2 * sizeof(uint32_t) +
-      maxBlocks * (blockOverhead + 1) + gpuStateTag.size() + namesOverhead);
+      maxBlocks * (blockOverhead + 1) + gpuStateTag.size() + gpuDelayStateAllowance +
+      namesOverhead);
   const bool old = bytes.size() >= oldOverhead &&
       std::equal(oldPresetTag.begin(), oldPresetTag.end(), bytes.begin());
   constexpr auto gateControlCount = 7;
@@ -1799,9 +1926,18 @@ PresetValues Processor::loadPreset(const std::filesystem::path& file) {
 std::vector<uint8_t> Processor::serialize_plugin_state() const {
   std::lock_guard lock(rigMutex_);
   std::vector<uint8_t> state;
-  if (!rig_->legacyCpuState) {
-    const auto& preference = rig_->gpuRequested ? gpuStateTag : cpuStateTag;
+  const bool explicitPreference = pendingGpuRequest_ ? !pendingGpuLegacyCpuState_
+                                                     : !rig_->legacyCpuState;
+  if (explicitPreference) {
+    const auto& preference = pendingGpuRequest_.value_or(rig_->gpuRequested) ? gpuStateTag : cpuStateTag;
     state.insert(state.end(), preference.begin(), preference.end());
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+    if (requestedA1Delay_ != GpuDelayChoice::safer || requestedA2Delay_ != GpuDelayChoice::safer) {
+      state.insert(state.end(), gpuDelayStateTag.begin(), gpuDelayStateTag.end());
+      state.push_back(static_cast<uint8_t>(requestedA1Delay_));
+      state.push_back(static_cast<uint8_t>(requestedA2Delay_));
+    }
+#endif
   }
   const bool hasArtwork = std::any_of(rig_->blocks.begin(), rig_->blocks.end(),
       [](const Block& block) { return !block.names.artwork.empty(); });
@@ -1909,6 +2045,19 @@ bool Processor::restoreRigState(std::span<const uint8_t> bytes, RigChange change
     if (!rig->legacyCpuState) {
       bytes = bytes.subspan(gpuStateTag.size());
       if (bytes.empty()) return false;
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+      if (bytes.size() >= gpuDelayStateTag.size() &&
+          std::equal(gpuDelayStateTag.begin(), gpuDelayStateTag.end(), bytes.begin())) {
+        if (bytes.size() < gpuDelayStateTag.size() + 2) return false;
+        bytes = bytes.subspan(gpuDelayStateTag.size());
+        rig->a1Delay = static_cast<GpuDelayChoice>(bytes[0]);
+        rig->a2Delay = static_cast<GpuDelayChoice>(bytes[1]);
+        if (!validGpuDelayChoice(false, rig->a1Delay) ||
+            !validGpuDelayChoice(true, rig->a2Delay)) return false;
+        bytes = bytes.subspan(2);
+        if (bytes.empty()) return false;
+      }
+#endif
     }
     std::optional<std::vector<BlockNames>> savedNames;
     const bool hasTally = bytes.size() >= blockModelTallyTag.size() &&
@@ -2061,10 +2210,93 @@ bool Processor::restoreRigState(std::span<const uint8_t> bytes, RigChange change
       for (std::size_t i = 0; i < savedNames->size(); ++i)
         rig->blocks[i].names = std::move((*savedNames)[i]);
     }
+    // Validate the complete embedded payload before touching a pending
+    // preference. Per-asset limits do not imply the aggregate rig limit.
+    rig->summarize();
     std::lock_guard lock(rigMutex_);
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+    // A host may restore state while callbacks still run. Keep the current
+    // engine and delay until the next quiescent prepare, just like the toggle.
+    const auto restoredGpuRequest = rig->gpuRequested;
+    const auto restoredA1Delay = rig->a1Delay;
+    const auto restoredA2Delay = rig->a2Delay;
+    const auto namesEqual = [](const BlockNames& a, const BlockNames& b) {
+      return a.tone == b.tone && a.model == b.model && a.artwork == b.artwork &&
+             a.toneId == b.toneId && a.modelId == b.modelId && a.modelPage == b.modelPage &&
+             a.hasOtherModels == b.hasOtherModels && a.gear == b.gear &&
+             a.modelPosition == b.modelPosition && a.modelCount == b.modelCount;
+    };
+    const bool sameDsp = rigPrepared_ && (change == RigChange::restore || change == RigChange::preset) &&
+        rig->route == rig_->route &&
+        (!(rig->route & mergeRoute) || rig->mergeOffset == rig_->mergeOffset) &&
+        rig->pan == rig_->pan && rig->blocks.size() == rig_->blocks.size() &&
+        std::ranges::equal(rig->blocks, rig_->blocks, [](const Block& incoming, const Block& playing) {
+          if (incoming.asset.index() != playing.asset.index() ||
+              incoming.settings != playing.settings || incoming.lane != playing.lane) return false;
+          if (const auto model = std::get_if<ModelAsset>(&incoming.asset))
+            return *(*model)->bytes == *std::get<ModelAsset>(playing.asset)->bytes;
+          return *std::get<IrAsset>(incoming.asset)->bytes ==
+                 *std::get<IrAsset>(playing.asset)->bytes;
+        });
+    if (sameDsp) {
+      // A recall that changes only display metadata or preferences retains
+      // every playing stage, lease and delay history. Publish metadata on a
+      // copy; the control generation does not restart the audio fade.
+      std::vector<ChainSnapshot> nextUndo;
+      if (change == RigChange::preset) {
+        nextUndo = undo_;
+        retainHistory(nextUndo, captureChain());
+      }
+      const bool changedNames = !std::ranges::equal(rig->blocks, rig_->blocks,
+          [&](const Block& incoming, const Block& playing) {
+            return namesEqual(incoming.names, playing.names);
+          });
+      const bool changedInactiveMergeOffset = !(rig->route & mergeRoute) &&
+          rig->mergeOffset != rig_->mergeOffset;
+      if (changedNames || changedInactiveMergeOffset) {
+        auto retained = std::make_unique<Rig>(*rig_);
+        for (std::size_t i = 0; i < retained->blocks.size(); ++i)
+          retained->blocks[i].names = std::move(rig->blocks[i].names);
+        retained->mergeOffset = rig->mergeOffset;
+        // This publication only changes inactive controls. Running it through the DSP
+        // edit path could retry an A2 provider or replace a late stage.
+        exchangeRig(std::move(retained));
+        reclaimRetired(false);
+        scheduleA2Observation();
+      }
+      pendingGpuRequest_ = restoredGpuRequest == rig_->gpuRequested
+          ? std::nullopt : std::optional<bool>(restoredGpuRequest);
+      pendingGpuLegacyCpuState_ = rig->legacyCpuState;
+      requestedA1Delay_ = restoredA1Delay;
+      requestedA2Delay_ = restoredA2Delay;
+      if (!pendingGpuRequest_) rig_->legacyCpuState = rig->legacyCpuState;
+      undo_ = std::move(nextUndo);
+      redo_.clear();
+      lastHistoryKey_.reset();
+      ++controlRestoreGeneration_;
+      for (auto& solo : laneSolo_) solo.store(false);
+      return true;
+    }
+    std::optional<bool> nextPendingGpu;
+    bool nextPendingLegacyCpu = false;
+    if (rigPrepared_ && restoredGpuRequest != rig_->gpuRequested) {
+      nextPendingGpu = restoredGpuRequest;
+      nextPendingLegacyCpu = rig->legacyCpuState;
+      rig->gpuRequested = rig_->gpuRequested;
+      rig->legacyCpuState = rig_->legacyCpuState;
+      rig->a1Delay = rig_->a1Delay;
+      rig->a2Delay = rig_->a2Delay;
+    }
+#endif
     beginA2Edit(*rig);
     if (rigPrepared_) prepareRestoredRig(*rig, change == RigChange::preset);
     publishRig(std::move(rig), change);
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+    pendingGpuRequest_ = nextPendingGpu;
+    pendingGpuLegacyCpuState_ = nextPendingLegacyCpu;
+    requestedA1Delay_ = restoredA1Delay;
+    requestedA2Delay_ = restoredA2Delay;
+#endif
     return true;
   } catch (const std::exception& error) {
     pulp::runtime::log_warn("Could not restore TONE3000 rig: {}", error.what());

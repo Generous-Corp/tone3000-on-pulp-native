@@ -71,9 +71,11 @@ public:
   void prepare(double rate, int maxFrames, float modelSize = 0.0f,
                std::span<const uint8_t> gpuModel = {}, double hostRate = 0.0,
                A2RuntimeConfig runtime = {}, bool preserveGpuDelay = false,
-               bool replacingDelayedA2 = false, int hostFrames = -1, a2::HostCells* cells = nullptr) {
+               bool replacingDelayedA2 = false, int hostFrames = -1, a2::HostCells* cells = nullptr,
+               uint32_t a1LeadBlocks = 2, bool explicitGpuRequest = false) {
     prepareImpl(rate, maxFrames, modelSize, gpuModel, GpuNam::ShadowPolicy::Worker, true, nullptr,
-                hostRate, runtime, preserveGpuDelay, replacingDelayedA2, hostFrames, cells);
+                hostRate, runtime, preserveGpuDelay, replacingDelayedA2, hostFrames, cells,
+                std::nullopt, a1LeadBlocks, explicitGpuRequest);
   }
 
 private:
@@ -85,7 +87,8 @@ private:
                    [[maybe_unused]] A2RuntimeConfig runtime = {}, bool preserveGpuDelay = false,
                    [[maybe_unused]] bool replacingDelayedA2 = false,
                    [[maybe_unused]] int hostFrames = -1, [[maybe_unused]] a2::HostCells* cells = nullptr,
-                   std::optional<GpuHostIdentity> identityOverride = std::nullopt) {
+                   std::optional<GpuHostIdentity> identityOverride = std::nullopt,
+                   uint32_t a1LeadBlocks = 2, bool explicitGpuRequest = false) {
     gpu_.reset();
     a2_.clear();
     gpuProblem_ = {};
@@ -124,7 +127,8 @@ private:
             candidate.select(tier);
             if (size > maxFrames) candidate.refuse("host_cell_not_measured");
             else {
-              candidate.prepare(hostRate, size, modelSize, *model_, {}, runtime, nullptr);
+              candidate.prepare(hostRate, size, modelSize, *model_, {}, runtime, nullptr,
+                                explicitGpuRequest);
               problem = candidate.preparationReason();
             }
             cells->cells[i] = candidate.status(nullptr);
@@ -142,11 +146,12 @@ private:
             a2_.refuse(selected.reason.empty() ? problem : selected.reason);
             replacingDelayedA2 |= cells->any && !gpuModel.empty();
           } else {
-            gpu_ = a2_.prepare(hostRate, hostFrames, modelSize, *model_, gpuModel, runtime, observer);
+            gpu_ = a2_.prepare(hostRate, hostFrames, modelSize, *model_, gpuModel, runtime, observer,
+                               explicitGpuRequest);
           }
         } else {
           gpu_ = a2_.prepare(hostRate, hostFrames < 0 ? maxFrames : hostFrames, modelSize,
-                             *model_, gpuModel, runtime, observer);
+                             *model_, gpuModel, runtime, observer, explicitGpuRequest);
         }
       }
       // The guard inhibits every provider start. Carry delay only for a
@@ -166,7 +171,7 @@ private:
       } else {
         try {
           gpu_ = GpuNam::create(gpuModel, *model_, gpuProblem_, shadowPolicy,
-                                runTransportWorker, observer, preserveGpuDelay);
+                                runTransportWorker, observer, preserveGpuDelay, a1LeadBlocks);
         } catch (const std::exception& error) {
           gpuProblem_ = "GPU model preparation failed";
           pulp::runtime::log_warn("GPU NAM preparation failed: {}", error.what());
@@ -204,6 +209,15 @@ public:
     return gpu_ && !a2_.admitted() && gpu_->reserveOnly_;
   }
   bool a2Prepared() const noexcept { return gpu_ && a2_.admitted(); }
+  bool a2QueuedGpuTail() const noexcept {
+    return a2Prepared() && gpu_->reportedPath_.load(std::memory_order_acquire) ==
+        GpuNam::Path::Warming;
+  }
+  bool a2CpuReserve() const noexcept {
+    if (!a2Prepared()) return false;
+    const auto path = gpu_->reportedPath_.load(std::memory_order_acquire);
+    return path == GpuNam::Path::Transition || path == GpuNam::Path::Protected;
+  }
   std::string_view a2AdmissionId() const noexcept {
 #if T3K_HAS_A2_PROVIDER_API
     return a2_.admissionId();

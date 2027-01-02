@@ -33,6 +33,33 @@ struct GpuAudioTransport {
 
 
 class ProviderProbeTests(unittest.TestCase):
+    def test_preview_requires_calibrated_provider(self):
+        with tempfile.TemporaryDirectory(dir=PROJECT, prefix=".a2-preview-probe-") as temp:
+            source = Path(temp)
+            preview = PROJECT / "native/cmake/A2PreviewResources.cmake"
+            (source / "CMakeLists.txt").write_text(f"""
+cmake_minimum_required(VERSION 3.24)
+project(PreviewProbe LANGUAGES NONE)
+include("{preview.as_posix()}")
+set(T3K_A2_PROVIDER_API_AVAILABLE OFF)
+set(T3K_A2_CALIBRATION_MANIFEST "")
+set(T3K_A2_CALIBRATION_MANIFEST_SHA256 "")
+set(T3K_A2_CALIBRATION_PROVIDER_BUILD "")
+set(T3K_A2_TIMING_MANIFEST "")
+set(T3K_A2_TIMING_MANIFEST_SHA256 "")
+set(T3K_A2_PREVIEW_MANIFEST "/missing-preview.json")
+set(T3K_A2_PREVIEW_MANIFEST_SHA256 "{'1' * 64}")
+set(T3K_A2_PREVIEW_PROVIDER_BUILD "fixture")
+t3k_add_a2_preview_resources(Tone3000Native)
+""")
+            result = subprocess.run(
+                ["cmake", "-S", source, "-B", source / "build"],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("Preview A2 records require the calibrated A2 GPU provider API",
+                          result.stdout + result.stderr)
+
     def test_reconfigure_detects_api_not_filename_or_a_cached_answer(self):
         with tempfile.TemporaryDirectory(dir=PROJECT, prefix=".a2-probe-") as temp:
             source = Path(temp)
