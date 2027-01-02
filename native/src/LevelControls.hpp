@@ -420,6 +420,10 @@ public:
         [this](bool a2, GpuDelayChoice choice) {
           processor_.setGpuDelayChoice(a2, choice);
           updateMainGpuStatus(processor_.gpuStatus());
+        },
+        [this] {
+          processor_.resetGpuDelayToSafe();
+          updateMainGpuStatus(processor_.gpuStatus());
         });
     settings_ = settings.get();
     updatePitchVisibility();
@@ -1659,7 +1663,7 @@ private:
     // A passive eligibility check is not a playback warning. Keep its reason
     // on the unavailable GPU control and in Audio Stats. Never hide a stop,
     // dropout, host override, or a fallback from a saved GPU preference.
-    if (!status.gpuStages && !status.dropoutBlocks &&
+    if (!status.gpuStages && !status.dropoutBlocks && !status.pendingGpuSwitch &&
         status.problemModel == GpuEligibility::A2 &&
         status.problem == explainA2Gpu(status.a2Refusal).detail) {
       const auto hint = passiveA2Hint(status.a2Refusal);

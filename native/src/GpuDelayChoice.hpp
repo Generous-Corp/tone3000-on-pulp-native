@@ -17,8 +17,13 @@ constexpr bool validGpuDelayChoice(bool a2, GpuDelayChoice choice) noexcept {
 }
 
 constexpr std::uint32_t gpuLeadBlocks(bool a2, GpuDelayChoice choice) noexcept {
+#if !defined(T3K_HAS_A2_PREVIEW_RECORDS) || !T3K_HAS_A2_PREVIEW_RECORDS
+  (void)choice;
+  return a2 ? 5u : 2u;
+#else
   if (a2) return choice == GpuDelayChoice::lower ? 3u : 5u;
   return choice == GpuDelayChoice::lower ? 1u : 2u;
+#endif
 }
 
 constexpr std::uint32_t gpuDelaySamples(bool a2, GpuDelayChoice choice) noexcept {

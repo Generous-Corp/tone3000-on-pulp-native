@@ -525,6 +525,10 @@ int checkSettings(const std::string& path) {
                                [&](bool a2, t3k::GpuDelayChoice choice) {
                                  (a2 ? gpuDelay.a2 : gpuDelay.a1) = choice;
                                  gpuDelay.pending = true;
+                               },
+                               [&] {
+                                 gpuDelay.a1 = gpuDelay.a2 = t3k::GpuDelayChoice::safer;
+                                 gpuDelay.pending = true;
                                });
   settings.set_bounds({0, 0, 1024, 614});
   settings.layout_children_if_needed();
@@ -582,6 +586,8 @@ int checkSettings(const std::string& path) {
   reopened.refresh();
   if (!reopened.showsBlockSize() || !reopened.showsBlockNormalize()) return 1;
 
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  if (!settings.hasGpuDelayControls()) return 1;
   scroll->scroll_by(0, 500, false);
   const float gpuOffset = scroll->scroll_y();
   auto clickDelay = [&](float top, std::string_view label) {
@@ -596,7 +602,17 @@ int checkSettings(const std::string& path) {
       gpuDelay.a1 != t3k::GpuDelayChoice::lower || gpuDelay.a2 != t3k::GpuDelayChoice::lower ||
       !gpuDelay.pending || !clickDelay(1117, "Reset to safe") ||
       gpuDelay.a1 != t3k::GpuDelayChoice::safer || gpuDelay.a2 != t3k::GpuDelayChoice::safer) return 1;
-  auto* version = settings.hit_test({320, 1252 - gpuOffset});
+#else
+  if (settings.hasGpuDelayControls() || reopened.hasGpuDelayControls()) return 1;
+  const float gpuOffset = firstOffset;
+#endif
+  constexpr float versionY =
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+      1252;
+#else
+      797;
+#endif
+  auto* version = settings.hit_test({320, versionY - gpuOffset});
   if (!version || version == &settings) return 1;
   version->on_mouse_down({24, 12});
   version->on_mouse_up({24, 12});
@@ -606,7 +622,11 @@ int checkSettings(const std::string& path) {
   settings.layout_children_if_needed();
   scroll->scroll_by(0, 300, false);
   const float offset = scroll->scroll_y();
-  if (offset <= gpuOffset || settings.hit_test({320, 1252 - offset}) != version) return 1;
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  if (offset <= gpuOffset || settings.hit_test({320, versionY - offset}) != version) return 1;
+#else
+  if (settings.hit_test({320, versionY - offset}) != version) return 1;
+#endif
   aboutOpened = false;
   version->on_mouse_down({24, 12});
   version->on_mouse_up({24, 12});
@@ -632,7 +652,11 @@ int checkSettings(const std::string& path) {
   unsaved->on_mouse_up({20, 12});
   if (!unsaved->is_on() || !showGate) return 1;
 
-  std::cout << "Settings gate, A2 default and GPU delay reset passed; scrolling, version, close and save failure passed.\n";
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  std::cout << "Settings gate, A2 default and atomic GPU delay reset passed; scrolling, version, close and save failure passed.\n";
+#else
+  std::cout << "Strict Settings has no Experimental GPU delay controls; scrolling, version, close and save failure passed.\n";
+#endif
   return 0;
 }
 
@@ -676,6 +700,7 @@ int checkGpuDelayEditorStress() try {
   });
   unsigned closed = 0;
   unsigned delayRequests = 0;
+  unsigned resets = 0;
   std::exception_ptr editError;
   try {
     for (unsigned editor = 0; editor < 55; ++editor) {
@@ -687,6 +712,10 @@ int checkGpuDelayEditorStress() try {
             if (!rig.setGpuDelayChoice(a2, choice))
               throw std::runtime_error("Editor stress rejected a delay request");
             ++delayRequests;
+          },
+          [&] {
+            rig.resetGpuDelayToSafe();
+            ++resets;
           });
       screen->set_bounds({0, 0, 1024, 614});
       screen->layout_children_if_needed();
@@ -714,6 +743,9 @@ int checkGpuDelayEditorStress() try {
       if (callbacks.load(std::memory_order_acquire) == afterLower)
         throw std::runtime_error("Editor stayed open without a realtime callback");
       click(1117, "Reset to safe");
+      if (const auto safe = rig.gpuDelayState(); safe.a1 != t3k::GpuDelayChoice::safer ||
+          safe.a2 != t3k::GpuDelayChoice::safer)
+        throw std::runtime_error("Reset to safe published mixed delay choices");
       scroll->scroll_by(0, -1000, false);
       screen->layout_children_if_needed();
       auto* close = screen->hit_test({714, 42});
@@ -729,10 +761,11 @@ int checkGpuDelayEditorStress() try {
   audio.join();
   if (audioError) std::rethrow_exception(audioError);
   if (editError) std::rethrow_exception(editError);
-  if (callbacks.load() < 512 || closed != 55 || delayRequests != 220)
+  if (callbacks.load() < 512 || closed != 55 || delayRequests != 110 || resets != 55)
     throw std::runtime_error("Editor stress missed a delay request, close or callback");
   host.release();
-  std::cout << "GPU delay editor stress passed: " << delayRequests << " requests, " << closed << " closes, "
+  std::cout << "GPU delay editor stress passed: " << delayRequests << " requests, " << resets
+            << " atomic resets, " << closed << " closes, "
             << callbacks.load() << " realtime callbacks\n";
   return 0;
 } catch (const std::exception& error) {
@@ -1197,9 +1230,16 @@ int checkEditorTierActions(TierCheck mode) try {
     const auto before = processor.catalogReplaceTarget(0).value().identity.lock();
     click(button(972, 595, "Use GPU for eligible models"));
     const auto after = processor.catalogReplaceTarget(0).value().identity.lock();
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+    if (!processor.gpuStatus().requested || !processor.gpuStatus().pendingGpuSwitch ||
+        !before || before != after || processor.restoreGeneration() != generation ||
+        processor.latency_samples() != 0)
+      throw std::runtime_error("GPU selection did not defer the A2 asset and latency until prepare");
+#else
     if (!processor.gpuStatus().requested || !before || !after || before == after ||
         processor.restoreGeneration() != generation)
       throw std::runtime_error("GPU selection did not replace the A2 asset at the same restore generation");
+#endif
     editor.editor_idle();
     click(startsFull ? liteAction : fullAction);
     check(startsFull ? "first Lite click after GPU" : "first Full click after GPU",

@@ -23,10 +23,11 @@ public:
                  std::function<void(bool)> applyGateVisibility, std::string version = {},
                  std::function<void()> about = {}, std::function<void(bool)> applyInfoBar = {},
                  std::function<GpuDelayState()> readGpuDelay = {},
-                 std::function<void(bool, GpuDelayChoice)> requestGpuDelay = {})
+                 std::function<void(bool, GpuDelayChoice)> requestGpuDelay = {},
+                 std::function<void()> resetGpuDelay = {})
       : preferencesPath_(std::move(preferencesPath)), applyGateVisibility_(std::move(applyGateVisibility)),
         applyInfoBar_(std::move(applyInfoBar)), readGpuDelay_(std::move(readGpuDelay)),
-        requestGpuDelay_(std::move(requestGpuDelay)) {
+        requestGpuDelay_(std::move(requestGpuDelay)), resetGpuDelayAction_(std::move(resetGpuDelay)) {
     flex().flex_grow = 1;
     set_access_role(AccessRole::dialog);
     set_access_label("Settings");
@@ -63,6 +64,7 @@ public:
 
     blockSize_ = &addSwitch("Per-Block NAM Size", blockSizeControlPreference);
     blockNormalize_ = &addSwitch("Per-Block Normalization", blockNormalizeControlPreference);
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
     constexpr std::array choices{
         std::pair{false, GpuDelayChoice::safer}, std::pair{false, GpuDelayChoice::lower},
         std::pair{true, GpuDelayChoice::safer}, std::pair{true, GpuDelayChoice::lower}};
@@ -79,14 +81,12 @@ public:
     }
     auto reset = std::make_unique<VersionButton>("Reset to safe");
     reset->on_click = [this] {
-      if (requestGpuDelay_) {
-        requestGpuDelay_(false, GpuDelayChoice::safer);
-        requestGpuDelay_(true, GpuDelayChoice::safer);
-      }
+      if (resetGpuDelayAction_) resetGpuDelayAction_();
       refresh();
     };
     resetGpuDelay_ = reset.get();
     content_->add_child(std::move(reset));
+#endif
     if (!version.empty() && about) {
       auto versionLink = std::make_unique<VersionButton>("TONE3000 v" + version);
       versionLink->set_access_label(versionLink->label() + ", version and licenses");
@@ -118,6 +118,7 @@ public:
   }
 
   void refreshGpuDelayState() {
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
     if (!readGpuDelay_) return;
     const auto delay = readGpuDelay_();
     gpuDelayButtons_[0]->setSelected(delay.a1 == GpuDelayChoice::safer);
@@ -128,12 +129,14 @@ public:
       gpuDelayPending_ = delay.pending;
       request_repaint();
     }
+#endif
   }
 
   bool fullDefault() const { return fullDefault_; }
   bool showsBlockSize() const { return blockSize_->is_on(); }
   bool showsBlockNormalize() const { return blockNormalize_->is_on(); }
   bool showsPitch() const { return pitch_->is_on(); }
+  bool hasGpuDelayControls() const noexcept { return resetGpuDelay_ != nullptr; }
 
   bool owns_child_layout() const override { return true; }
 
@@ -154,8 +157,11 @@ private:
   static constexpr float blockSizeTop = 615;
   static constexpr float normalizationTop = 690;
   static constexpr float gpuHeadingTop = 785;
-  static constexpr float versionTop = 1240;
-  static constexpr float contentHeight = 1280;
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
+  static constexpr float versionTop = 1240, contentHeight = 1280;
+#else
+  static constexpr float versionTop = 785, contentHeight = 825;
+#endif
 
   class Content final : public vellum::view::View {
   public:
@@ -178,10 +184,12 @@ private:
     full_->set_bounds({left, fullTop, width, 48});
     blockSize_->set_bounds({left + width - 40, blockSizeTop, 40, 24});
     blockNormalize_->set_bounds({left + width - 40, normalizationTop, 40, 24});
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
     constexpr std::array tops{838.f, 893.f, 997.f, 1052.f};
     for (std::size_t i = 0; i < gpuDelayButtons_.size(); ++i)
       gpuDelayButtons_[i]->set_bounds({left, tops[i], width, 48});
     resetGpuDelay_->set_bounds({left, 1117, width, 24});
+#endif
     if (version_) version_->set_bounds({left, versionTop, width, 24});
   }
 
@@ -226,6 +234,7 @@ private:
     canvas.fill_text("Show the normalization control on each NAM block.", left, normalizationTop + 45);
     canvas.set_fill_color(Color::rgba(1, 1, 1, 1));
     canvas.set_font_full("Arial", 16, 600, 0, 0);
+#if defined(T3K_HAS_A2_PREVIEW_RECORDS) && T3K_HAS_A2_PREVIEW_RECORDS
     canvas.fill_text("Experimental GPU", left, gpuHeadingTop);
     canvas.fill_text("A1 delay", left, 826);
     canvas.fill_text("A2 Lite / Full delay", left, 985);
@@ -233,6 +242,7 @@ private:
     canvas.set_font("Arial", 14);
     canvas.fill_text(gpuDelayPending_ ? "Requested delay applies at the next host prepare."
                                      : "Delay is saved with this session.", left, 1160);
+#endif
     if (saveFailed_) canvas.fill_text("Could not save settings.", left, versionTop - 5);
     canvas.restore();
   }
@@ -351,6 +361,7 @@ private:
   std::function<void(bool)> applyInfoBar_;
   std::function<GpuDelayState()> readGpuDelay_;
   std::function<void(bool, GpuDelayChoice)> requestGpuDelay_;
+  std::function<void()> resetGpuDelayAction_;
   vellum::view::ScrollView* scroll_ = nullptr;
   Content* content_ = nullptr;
   CloseButton* close_ = nullptr;

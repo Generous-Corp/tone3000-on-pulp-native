@@ -179,7 +179,7 @@ public:
 #if defined(T3K_TEST_A2_HANDOFF) && T3K_TEST_A2_HANDOFF
   // Only the standalone handoff test provides this definition.
   std::unique_ptr<GpuNam> prepare(double, int, float, nam::DSP&, std::span<const uint8_t>,
-                                  A2RuntimeConfig, NamShadowObserver*);
+                                  A2RuntimeConfig, NamShadowObserver*, bool);
 #elif T3K_HAS_A2_PROVIDER_API
   std::string_view admissionId() const noexcept { return admissionId_; }
 

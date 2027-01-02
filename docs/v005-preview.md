@@ -4,8 +4,15 @@ TONE3000 starts on the CPU. The main-screen GPU toggle explicitly requests GPU
 audio. A1 WaveNet needs no A2 calibration. A2 uses only original calibration
 records measured with Pulp SDK 1.333.0 on the named Mac and macOS build; the SDK
 decides whether the current sample rate, buffer size, tier and delay can run.
-When it refuses, the CPU plays and the status line gives the reason. Turning
-the GPU toggle off returns to the CPU path.
+When it refuses, the CPU plays and the status line gives the reason. A toggle
+change while audio is playing is pending until the host stops and prepares
+again. The running stage and its reported latency stay paired until then;
+turning the toggle off selects the CPU at that preparation. A1 uses the CPU on
+MacBookPro18,4 with macOS build 26C62 because of a measured audio-gap risk,
+and the status line names that reason.
+Restoring the same rig with a different saved GPU preference or delay while
+audio is prepared also keeps its playing stage and delay until the next host
+prepare. The compact status line shows the running engine and a pending marker.
 
 The preview bundles these three real records:
 
@@ -33,4 +40,5 @@ The preview path reserves 25% of each nominal callback gap for scheduling
 jitter. The SDK additionally applies its GPU service reserve and decides each
 cell using the bundled record. Preview admission does not create a qualified
 calibration or timing approval. The strict qualification path retains its
-separate compiled approvals and checks.
+separate compiled approvals and checks. Strict builds do not show the preview
+delay group, save its choices, or change their fixed A1 and A2 leads.

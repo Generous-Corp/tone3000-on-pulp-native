@@ -38,6 +38,8 @@ namespace {
 using Bytes = std::vector<std::uint8_t>;
 using t3k::Processor;
 constexpr int delay = (t3k::a2::providerConfig.lead + 1) * t3k::GpuNam::blockSize;
+static_assert(t3k::gpuLeadBlocks(false, t3k::GpuDelayChoice::lower) == 2);
+static_assert(t3k::gpuLeadBlocks(true, t3k::GpuDelayChoice::lower) == 5);
 
 void check(bool ok, const char* detail) {
   if (!ok) throw std::runtime_error(detail);
@@ -114,6 +116,7 @@ struct Slots {
   bool noRecord = false, failStart = false, refuse128 = false;
   std::function<void()> beforeFailedStart, duringStart, duringMeasure;
   bool simulateNext = false, simulateAll = false;
+  unsigned consentOn = 0, consentOff = 0, lead3 = 0, lead5 = 0;
 } slots;
 
 void Stream::finishedTeardown() noexcept {
@@ -325,6 +328,7 @@ struct NamStageTestAccess {
           [&] { return !p.observationPending_; }), "Observation worker did not finish");
   }
   static const NAM_SAMPLE* output(const NamStage& stage) { return stage.output_.data(); }
+  static nam::DSP& cpu(NamStage& stage) { return *stage.model_; }
   // The old transport borrows the old DSP until its worker has joined.
   // Observe identity, without dereferencing a potentially retired object.
   static void checkMoveOrder(const Bytes& bytes) {
@@ -465,7 +469,10 @@ struct NamStageTestAccess {
 
 std::unique_ptr<GpuNam> a2::Host::prepare(double rate, int frames, float, nam::DSP& cpu,
                                           std::span<const uint8_t> bytes, A2RuntimeConfig config,
-                                          NamShadowObserver*) {
+                                          NamShadowObserver*, bool explicitPreviewOptIn) {
+  ++(explicitPreviewOptIn ? slots.consentOn : slots.consentOff);
+  if (config.lead == 3) ++slots.lead3;
+  if (config.lead == 5) ++slots.lead5;
   const auto prepared = prepareCallbackTiming(rate, frames, cpu.GetExpectedSampleRate());
   schedule_ = CallbackSchedule(prepared);
   check(status_.tier && prepared && config.valid(), "Invalid fixture preparation");
@@ -550,6 +557,13 @@ void checkParallelPdc(const Bytes& bytes) {
                   stage.latencySamples() == delay, "Incorrect A2 stage delay or tier");
             check(p.gpuStatus().latencySamples == added && p.latency_samples() == conversion + added,
                   "A2 GPU status or host compensation disagrees with the active lead");
+            const auto strictState = p.serialize_plugin_state();
+            check(!p.setGpuDelayChoice(false, t3k::GpuDelayChoice::lower) &&
+                  !p.setGpuDelayChoice(true, t3k::GpuDelayChoice::lower) &&
+                  p.serialize_plugin_state() == strictState &&
+                  p.gpuDelayState().a1 == t3k::GpuDelayChoice::safer &&
+                  p.gpuDelayState().a2 == t3k::GpuDelayChoice::safer,
+                  "Strict delay choice changed the state or lead");
             p.setGpuRequested(false);
             check(p.gpuStatus().latencySamples == 0 && p.latency_samples() == conversion,
                   "Switching to CPU retained A2 compensation");
@@ -561,6 +575,29 @@ void checkParallelPdc(const Bytes& bytes) {
       }
     }
   }
+}
+
+void checkConsentAndLeads(const Bytes& bytes) {
+  check(slots.live == 0, "Consent fixture began with a live transport");
+  t3k::NamStage cpu;
+  cpu.load(bytes);
+  const auto beforeOn = slots.consentOn, beforeOff = slots.consentOff;
+  const auto before3 = slots.lead3, before5 = slots.lead5;
+  for (const unsigned lead : {3u, 5u})
+    for (const bool consent : {false, true}) {
+      t3k::a2::Host host;
+      host.select(t3k::a2::SelectedTier{t3k::A2Model::Kind::Lite, 0});
+      auto config = t3k::a2::providerConfig;
+      config.lead = lead;
+      auto node = host.prepare(48000, 64, 0.0f, Access::cpu(cpu), bytes, config, nullptr, consent);
+      check(node && node->latencySamples() == static_cast<int>((lead + 1) * t3k::GpuNam::blockSize),
+            "Consent/lead fixture produced the wrong transport latency");
+      node.reset();
+      check(slots.live == 0, "Consent/lead fixture leaked a transport");
+    }
+  check(slots.consentOn == beforeOn + 2 && slots.consentOff == beforeOff + 2 &&
+        slots.lead3 == before3 + 2 && slots.lead5 == before5 + 2,
+        "The test double did not exercise both consent states and both leads");
 }
 
 void tier(Processor& p, bool high) {
@@ -3915,7 +3952,10 @@ int main(int argc, char** argv) {
       checkA2CaptureActivation(bytes);
       checkA2CaptureOversize(bytes);
     }
-    if (which.empty() || which == "pdc") checkParallelPdc(bytes);
+    if (which.empty() || which == "pdc") {
+      checkParallelPdc(bytes);
+      checkConsentAndLeads(bytes);
+    }
     if (which.empty() || which == "tier") {
       checkPlaying(bytes, 4, 0);
       checkPlaying(bytes, 2, 0);

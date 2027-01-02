@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <string>
+#include <utility>
 
 namespace t3k {
 
@@ -18,6 +19,25 @@ inline constexpr bool previewGpuStatusText = false;
 
 inline std::string describeGpuStatus(const Processor::GpuStatus& status,
                                      GpuStatusDetail detail = GpuStatusDetail::Full) {
+  const auto pending = [&status, detail](std::string text) {
+    if (previewGpuStatusText && status.pendingGpuSwitch)
+      text += detail == GpuStatusDetail::Summary ? " · pending" :
+          " · GPU switch pending until next host prepare";
+    return text;
+  };
+  if (previewGpuStatusText && detail == GpuStatusDetail::Summary && status.pendingGpuSwitch) {
+    const bool unknown = status.gpuStages &&
+        status.activeGpuStages + status.primingStages + status.fallbackStages != status.gpuStages;
+    std::string compact = status.dropoutBlocks ? "Dropout · CPU" : unknown ? "Audio engine unknown" :
+        status.mixedDeliveryHistory ? (status.fallbackStages ? "GPU + CPU fallback" : "GPU selected") :
+        status.fallbackStages && status.gpuActive() ? "GPU + CPU fallback" :
+        status.fallbackStages ? "CPU fallback" : status.gpuActive() ? "GPU audio" :
+        status.gpuStages ? "GPU priming" : "CPU audio";
+    if (status.problem == a1GpuSafetyReason) compact += " · A1 uses CPU here";
+    else if (!status.a2Refusal.empty()) compact += " · A2 uses CPU";
+    if (status.latencySamples) compact += " · +" + std::to_string(status.latencySamples);
+    return pending(std::move(compact));
+  }
   const auto delayText = [&] {
     const auto tenthMs = static_cast<unsigned>(status.latencySamples * 10000.0 /
                                               std::max(1.0, status.sampleRate) + .5);
@@ -43,16 +63,16 @@ inline std::string describeGpuStatus(const Processor::GpuStatus& status,
     if (full) appendWorkers(text);
     if (status.latencySamples)
       text += previewGpuStatusText ? delayText() : " · +" + std::to_string(status.latencySamples) + " samples";
-    return text;
+    return pending(std::move(text));
   }
-  if (!status.requested || !status.gpuStages) {
+  if (!status.gpuStages || (!status.requested && !status.pendingGpuSwitch)) {
     std::string text = status.requested ? "CPU audio · GPU preferred" : "CPU audio";
     if (!status.problem.empty()) {
       const auto reason = detail == GpuStatusDetail::Summary && status.problemModel == GpuEligibility::A2 &&
                           !status.a2Summary.empty() ? status.a2Summary : status.problem;
       text += " · " + std::string(reason);
     }
-    return text;
+    return pending(std::move(text));
   }
   // A delivery snapshot gives totals, not the order of GPU and CPU blocks.
   // In a mixed history only the selected engine is known.
@@ -103,7 +123,7 @@ inline std::string describeGpuStatus(const Processor::GpuStatus& status,
     }
   }
   text += previewGpuStatusText ? delayText() : " · +" + std::to_string(status.latencySamples) + " samples";
-  return text;
+  return pending(std::move(text));
 }
 
 }  // namespace t3k

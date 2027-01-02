@@ -236,6 +236,7 @@ public:
   bool blockHasStereoIr(std::size_t index) const;
   struct GpuStatus {
     bool requested = false;
+    bool pendingGpuSwitch = false;
     bool available = false;
     int latencySamples = 0;
     std::size_t cpuStages = 0, gpuStages = 0, gpuEligibleStages = 0;
@@ -356,6 +357,7 @@ public:
 
   void setGpuRequested(bool requested);
   bool setGpuDelayChoice(bool a2, GpuDelayChoice choice);
+  void resetGpuDelayToSafe();
   GpuDelayState gpuDelayState() const;
   // Control/UI idle service for a retry deferred by retired-reader quiescence.
   bool serviceA2Control();
@@ -1204,6 +1206,15 @@ private:
   int rigFrames_ = 128;
   int conversionLatency_ = 0;
   bool rigPrepared_ = false;
+  // Control-only restores invalidate stale editor actions without asking the
+  // audio callback to restart its fade on an unchanged playing stage.
+  uint64_t controlRestoreGeneration_ = 0;
+  // Preview requests are control state until a quiescent host preparation.
+  // The published rig always describes the engine and delay actually playing.
+  std::optional<bool> pendingGpuRequest_;
+  bool pendingGpuLegacyCpuState_ = false;
+  GpuDelayChoice requestedA1Delay_ = GpuDelayChoice::safer;
+  GpuDelayChoice requestedA2Delay_ = GpuDelayChoice::safer;
   GpuDelayChoice preparedA1Delay_ = GpuDelayChoice::safer;
   GpuDelayChoice preparedA2Delay_ = GpuDelayChoice::safer;
 #if (defined(T3K_HAS_A2_MEASURED_TIMING_APPROVALS) && T3K_HAS_A2_MEASURED_TIMING_APPROVALS) || \
